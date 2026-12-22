@@ -24,7 +24,7 @@ jobs:
             tweak/PhoneDebug.m -o dist/MaxMusicPresenceDebug.dylib
           codesign --force --sign - dist/MaxMusicPresenceDebug.dylib
           codesign --verify dist/MaxMusicPresenceDebug.dylib
-          xcrun lipo -verify_arch arm64 dist/MaxMusicPresenceDebug.dylib
+          xcrun lipo dist/MaxMusicPresenceDebug.dylib -verify_arch arm64
           xcrun otool -hv dist/MaxMusicPresenceDebug.dylib
           xcrun vtool -show-build dist/MaxMusicPresenceDebug.dylib
           (cd dist && shasum -a 256 MaxMusicPresenceDebug.dylib > SHA256SUMS.txt)
