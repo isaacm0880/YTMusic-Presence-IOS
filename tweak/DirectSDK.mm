@@ -12,6 +12,10 @@ static NSString *sdkVersion = @"Not loaded";
 static NSString *loaderStatus = @"Press Initialize to load SDK";
 static NSString *swiftRuntimeStatus = @"Not checked";
 static NSString *operation = @"None";
+static NSString *lastResult = @"None";
+static NSString *authTiming = @"Not attempted";
+static NSTimeInterval authStartedAt;
+static NSUInteger authStartBackgroundPumps;
 static NSUInteger foregroundPumps, backgroundPumps;
 static NSDate *lastBackgroundPump;
 static BOOL blocksRelay;
@@ -42,7 +46,7 @@ NSString *MMPDirectReport(void) {
         @"\n--- Direct Discord (experimental) ---\nSDK build: %@\nApplication ID: %@\n"
         "SDK version: %@\nLoader: %@\nSwift CoreMedia runtime: %@\nOAuth callback scheme: %@\nGuest plist declares callback: %@\n"
         "Discord query scheme declared: %@\n"
-        "SDK status: %@\nLast SDK operation: %@\n"
+        "SDK status: %@\nLast SDK operation: %@\nLast SDK result: %@\nAuthorization timing: %@\n"
         "SDK foreground pumps: %lu\nSDK background pumps: %lu\nLast background pump: %@\n"
         "Plist declaration does not prove iOS/LiveContainer routes callbacks. No auth codes or tokens logged.\n",
         @"Runtime SDK adapter (1.11.25943)",
@@ -50,7 +54,7 @@ NSString *MMPDirectReport(void) {
         valid ? (SchemeDeclared(scheme) ? @"Yes" : @"No") : @"Unknown",
         [[NSBundle.mainBundle objectForInfoDictionaryKey:@"LSApplicationQueriesSchemes"] isKindOfClass:NSArray.class] &&
         [[NSBundle.mainBundle objectForInfoDictionaryKey:@"LSApplicationQueriesSchemes"] containsObject:@"discord"] ? @"Yes" : @"No",
-        status, operation, (unsigned long)foregroundPumps, (unsigned long)backgroundPumps, lastBackgroundPump ?: @"none"];
+        status, operation, lastResult, authTiming, (unsigned long)foregroundPumps, (unsigned long)backgroundPumps, lastBackgroundPump ?: @"none"];
 }
 BOOL MMPDirectBlocksRelay(void) { return blocksRelay; }
 
@@ -136,10 +140,36 @@ static BOOL BindSDK(void) {
 static void DropVerifier(void) {
     if (verifierValid) { api.Discord_AuthorizationCodeVerifier_Drop(&verifier); verifier={}; verifierValid=false; }
 }
-static bool ResultOK(Discord_ClientResult *r) {
-    if (!r) return false;
+// Only classify the message in memory. Never print the SDK text, response
+// body, URL, token, verifier, or authorization code in diagnostics.
+static NSString *ErrorCategory(Discord_String value) {
+    if (!value.ptr || !value.size || value.size>16384) return @"No classified message";
+    NSString *s=[[NSString alloc] initWithBytes:value.ptr length:value.size encoding:NSUTF8StringEncoding].lowercaseString;
+    if ([s containsString:@"invalid_scope"] || [s containsString:@"scope"]) return @"Scope";
+    if ([s containsString:@"redirect"] || [s containsString:@"callback"] || [s containsString:@"scheme"]) return @"Redirect / callback";
+    if ([s containsString:@"public client"] || [s containsString:@"invalid_client"]) return @"Client configuration";
+    if ([s containsString:@"presentation"] || [s containsString:@"window"]) return @"UI presentation";
+    if ([s containsString:@"cancel"] || [s containsString:@"abort"]) return @"Cancelled / aborted";
+    if ([s containsString:@"denied"] || [s containsString:@"forbidden"]) return @"Denied";
+    if ([s containsString:@"browser"] || [s containsString:@"authentication session"]) return @"Browser authentication";
+    if ([s containsString:@"network"] || [s containsString:@"timeout"]) return @"Network / timeout";
+    if ([s containsString:@"not supported"] || [s containsString:@"unsupported"]) return @"Unsupported";
+    return @"Other (details withheld)";
+}
+static bool ResultOK(Discord_ClientResult *r,NSString *stage,bool current) {
+    if (!r) { if (current) lastResult=[stage stringByAppendingString:@": no SDK result"]; return false; }
     Discord_ClientResult owned=*r;
     bool ok=api.Discord_ClientResult_Successful(&owned);
+    if (current) {
+        int type=(int)api.Discord_ClientResult_Type(&owned);
+        int code=api.Discord_ClientResult_ErrorCode(&owned);
+        int http=(int)api.Discord_ClientResult_Status(&owned);
+        Discord_String message={};
+        if (!ok) api.Discord_ClientResult_Error(&owned,&message);
+        NSString *category=ok ? @"Success" : ErrorCategory(message);
+        lastResult=[NSString stringWithFormat:@"%@: %@; error type %d, code %d, HTTP %d; %@",stage,ok?@"OK":@"Failed",type,code,http,category];
+        if (message.ptr) api.Discord_Free(message.ptr);
+    }
     api.Discord_ClientResult_Drop(&owned);
     return ok;
 }
@@ -176,7 +206,7 @@ void MMPDirectInitialize(void) {
     status=@"Initialized (not authenticated)"; operation=@"SDK initialization completed";
 }
 static void TokenApplied(Discord_ClientResult *r,void *ctx) {
-    bool ok=ResultOK(r);
+    bool ok=ResultOK(r,@"Token update",IsCurrent(ctx));
     if (!IsCurrent(ctx)) return;
     if (!ok) { operation=@"SDK rejected token"; blocksRelay=NO; return; }
     operation=@"Connecting to Discord";
@@ -184,7 +214,7 @@ static void TokenApplied(Discord_ClientResult *r,void *ctx) {
 }
 static void TokenReceived(Discord_ClientResult *r,Discord_String access,Discord_String refresh,Discord_AuthorizationTokenType type,int32_t expires,Discord_String scopes,void *ctx) {
     (void)expires;
-    bool ok=ResultOK(r);
+    bool ok=ResultOK(r,@"Token exchange",IsCurrent(ctx));
     if (IsCurrent(ctx)) {
         if (!ok || type!=Discord_AuthorizationTokenType_Bearer || !access.ptr || !access.size) {
             operation=@"OAuth exchange failed"; blocksRelay=NO;
@@ -196,9 +226,12 @@ static void TokenReceived(Discord_ClientResult *r,Discord_String access,Discord_
     ReleaseString(access); ReleaseString(refresh); ReleaseString(scopes);
 }
 static void AuthorizationReceived(Discord_ClientResult *r,Discord_String code,Discord_String redirect,void *ctx) {
-    bool ok=ResultOK(r);
+    bool ok=ResultOK(r,@"Authorize",IsCurrent(ctx));
     if (IsCurrent(ctx)) {
         authPending=false;
+        authTiming=[NSString stringWithFormat:@"Callback after %.1f s; background pumps during attempt: %lu; code present: %@; redirect present: %@",
+            NSProcessInfo.processInfo.systemUptime-authStartedAt,(unsigned long)(backgroundPumps-authStartBackgroundPumps),
+            code.ptr && code.size ? @"Yes" : @"No",redirect.ptr && redirect.size ? @"Yes" : @"No"];
         if (!ok || !code.ptr || !code.size || !redirect.ptr || !redirect.size || !verifierValid) {
             operation=@"Authorization failed or cancelled"; blocksRelay=NO;
         } else {
@@ -219,6 +252,10 @@ void MMPDirectAuthorize(void) {
     uint64_t appID=0;
     if (!MMPDirectValidID(AppID()) || !MMPParseAppID(AppID().UTF8String,&appID) || appID!=initializedID) { operation=@"Application ID changed; relaunch"; return; }
     attempted=true; authPending=true; blocksRelay=YES; ++generation;
+    authStartedAt=NSProcessInfo.processInfo.systemUptime;
+    authStartBackgroundPumps=backgroundPumps;
+    authTiming=@"Awaiting SDK authorization callback";
+    lastResult=@"Authorization started";
     Discord_AuthorizationArgs args={}; Discord_AuthorizationCodeChallenge challenge={}; Discord_String scopes={};
     api.Discord_Client_CreateAuthorizationCodeVerifier(&client,&verifier);
     verifierValid=verifier.opaque!=NULL;
@@ -237,7 +274,7 @@ void MMPDirectAuthorize(void) {
 }
 static Discord_String Borrow(const char *v) { return {(uint8_t *)v,strlen(v)}; }
 static void Published(Discord_ClientResult *r,void *ctx) {
-    bool ok=ResultOK(r);
+    bool ok=ResultOK(r,@"Publish test",IsCurrent(ctx));
     if (!IsCurrent(ctx)) return;
     publishing=false;
     operation=ok ? @"Test update acknowledged; verify profile" : @"Test update rejected";

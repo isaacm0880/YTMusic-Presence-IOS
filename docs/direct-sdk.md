@@ -1,10 +1,19 @@
-# 0.3.2 — direct Discord runtime experiment
+# 0.3.3 — direct Discord runtime experiment
 
 Unlike 0.3.0, this build can load the separately installed official iOS SDK
 1.11.25943 at runtime. The repository and CI artifact contain only our code,
 not the proprietary framework or its headers. The ABI table was checked
 against the supplied official device C header. Actual iPhone loading and OAuth
 remain device tests.
+
+## 0.3.3 Authorization diagnostics
+
+Device test on 0.3.2 confirmed SDK version 1.11.25943 loads and initializes
+with foreground/background callbacks. Authorization returned a failure.
+This update reports each completed SDK operation's error type, error code,
+HTTP status and a coarse message category, plus authorization callback timing
+and whether a code/redirect was present (yes/no only). Never logs raw SDK
+messages or authorization credentials. No new authorization route is enabled.
 
 ## 0.3.2 Swift dependency experiment
 

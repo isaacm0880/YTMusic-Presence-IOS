@@ -21,6 +21,8 @@ typedef int32_t Discord_Client_Status;
 typedef int32_t Discord_Client_Error;
 typedef int32_t Discord_AuthorizationTokenType;
 typedef int32_t Discord_ActivityTypes;
+typedef int32_t Discord_ErrorType;
+typedef int32_t Discord_HttpStatusCode;
 typedef void (*Discord_FreeFn)(void *);
 typedef void (*Discord_Client_OnStatusChanged)(Discord_Client_Status,Discord_Client_Error,int32_t,void *);
 typedef void (*Discord_Client_AuthorizationCallback)(Discord_ClientResult *,Discord_String,Discord_String,void *);
@@ -55,6 +57,10 @@ enum { Discord_Client_Status_Ready=3, Discord_ActivityTypes_Listening=2, Discord
  X(void,Discord_Client_GetToken,(Discord_Client *,uint64_t,Discord_String,Discord_String,Discord_String,Discord_Client_TokenExchangeCallback,Discord_FreeFn,void *)) \
  X(void,Discord_Client_UpdateToken,(Discord_Client *,Discord_AuthorizationTokenType,Discord_String,Discord_Client_UpdateTokenCallback,Discord_FreeFn,void *)) \
  X(bool,Discord_ClientResult_Successful,(Discord_ClientResult *)) \
+ X(Discord_ErrorType,Discord_ClientResult_Type,(Discord_ClientResult *)) \
+ X(int32_t,Discord_ClientResult_ErrorCode,(Discord_ClientResult *)) \
+ X(Discord_HttpStatusCode,Discord_ClientResult_Status,(Discord_ClientResult *)) \
+ X(void,Discord_ClientResult_Error,(Discord_ClientResult *,Discord_String *)) \
  X(void,Discord_ClientResult_Drop,(Discord_ClientResult *)) \
  X(void,Discord_Client_Connect,(Discord_Client *)) \
  X(void,Discord_Client_Disconnect,(Discord_Client *)) \
