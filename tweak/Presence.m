@@ -6,8 +6,9 @@
 #import <mach/mach_time.h>
 #import <objc/runtime.h>
 #import "PlaybackClock.h"
+#import "DirectSDK.h"
 
-// Optional relay transport; local-only by default. No Discord SDK publishing.
+// Optional relay transport; direct SDK test is explicit and isolated from live music.
 static NSString * const EndpointKey = @"MMP2RelayEndpoint";
 static NSString * const EnabledKey = @"MMP2RelayEnabled";
 static NSString * const Service = @"uk.sac.ytmusicpresence.v2";
@@ -197,8 +198,8 @@ static NSString *MMPReport(NSDictionary *info) {
     NSArray *keys = [[info allKeys] sortedArrayUsingComparator:^NSComparisonResult(id a, id b) {
         return [[a description] compare:[b description]];
     }];
-    return [NSString stringWithFormat:
-        @"YTMusic Discord Presence 0.2.2\n"
+    NSString *base = [NSString stringWithFormat:
+        @"YTMusic Discord Presence 0.3.0\n"
          "Mode: %@\n"
          "Sample: %@\n"
          "iOS: %@\n"
@@ -216,12 +217,13 @@ static NSString *MMPReport(NSDictionary *info) {
          "External content ID: %@\n"
          "Metadata keys: %@\nBackground timer samples: %lu\nForeground timer samples: %lu\nLast background sample: %@\n\n"
          "Estimated position follows the raw Now Playing anchor and playback rate; buffering and missed events may cause drift. External content ID is not a verified video ID.",
-        [NSUserDefaults.standardUserDefaults boolForKey:EnabledKey] ? relayStatus : @"Local preview (no network)", NSDate.date, UIDevice.currentDevice.systemVersion, NSBundle.mainBundle.bundleIdentifier ?: @"Unknown",
+        [NSUserDefaults.standardUserDefaults boolForKey:EnabledKey] ? relayStatus : (MMPDirectBlocksRelay() ? @"Direct Discord test session" : @"Local preview (no track sharing)"), NSDate.date, UIDevice.currentDevice.systemVersion, NSBundle.mainBundle.bundleIdentifier ?: @"Unknown",
         [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"Unknown",
         state, MMPString(info[MPMediaItemPropertyTitle]), MMPString(info[MPMediaItemPropertyArtist]),
         MMPString(info[MPMediaItemPropertyAlbumTitle]), MMPNumber(ClockPosition(info)), MMPNumber(info[MPNowPlayingInfoPropertyElapsedPlaybackTime]),
         MMPNumber(info[MPMediaItemPropertyPlaybackDuration]), MMPNumber(rate), art,
         MMPString(info[MPNowPlayingInfoPropertyExternalContentIdentifier]), [keys componentsJoinedByString:@", "], (unsigned long)backgroundSamples, (unsigned long)foregroundSamples, lastBackgroundSample ?: @"none"];
+    return [base stringByAppendingString:MMPDirectReport()];
 }
 
 static NSString *MMTime(NSNumber *v) {
@@ -278,8 +280,11 @@ static NSString *MMTime(NSNumber *v) {
     self.configureButton = [UIButton buttonWithType:UIButtonTypeSystem];
     [self.configureButton setTitle:@"Configure HTTPS relay" forState:UIControlStateNormal];
     [self.configureButton addTarget:self action:@selector(configure) forControlEvents:UIControlEventTouchUpInside];
+    UIButton *directButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    [directButton setTitle:@"Direct Discord · experimental" forState:UIControlStateNormal];
+    [directButton addTarget:self action:@selector(directMenu) forControlEvents:UIControlEventTouchUpInside];
     UIStackView *header = [[UIStackView alloc] initWithArrangedSubviews:@[track,self.progress,self.progressLabel,self.statusLabel,
-        [self switchRow:@"Enable VPS relay" toggle:self.relaySwitch], [self switchRow:@"Hide when paused" toggle:self.pauseSwitch], self.configureButton]];
+        [self switchRow:@"Enable VPS relay" toggle:self.relaySwitch], [self switchRow:@"Hide when paused" toggle:self.pauseSwitch], self.configureButton, directButton]];
     header.axis = UILayoutConstraintAxisVertical; header.spacing = 9; header.translatesAutoresizingMaskIntoConstraints = NO;
     self.report = [UITextView new]; self.report.editable = NO; self.report.font = [UIFont monospacedSystemFontOfSize:12 weight:UIFontWeightRegular]; self.report.textColor = UIColor.labelColor; self.report.backgroundColor = UIColor.secondarySystemBackgroundColor; self.report.layer.cornerRadius = 8; self.report.translatesAutoresizingMaskIntoConstraints = NO;
     UIScrollView *scroll = [UIScrollView new]; scroll.translatesAutoresizingMaskIntoConstraints = NO;
@@ -320,13 +325,15 @@ static NSString *MMTime(NSNumber *v) {
     }
     self.relaySwitch.on = [prefs boolForKey:EnabledKey]; self.pauseSwitch.on = [prefs boolForKey:HidePausedKey];
     self.configureButton.enabled = !self.relaySwitch.on;
-    self.statusLabel.text = self.relaySwitch.on ? relayStatus : @"Local preview • no network • Discord publishing pending";
+    self.statusLabel.text = self.relaySwitch.on ? relayStatus : (MMPDirectBlocksRelay() ? @"Direct Discord test session • fixed activity only" : @"Local preview • no track sharing");
+    self.relaySwitch.enabled = !MMPDirectBlocksRelay();
     CGPoint offset = self.report.contentOffset; self.report.text = MMPReport(info); [self.report setContentOffset:offset animated:NO];
 }
 - (void)pauseChanged { [NSUserDefaults.standardUserDefaults setBool:self.pauseSwitch.on forKey:HidePausedKey]; }
 - (void)relayChanged {
     NSUserDefaults *prefs = NSUserDefaults.standardUserDefaults;
     if (self.relaySwitch.on) {
+        if (MMPDirectBlocksRelay()) { self.relaySwitch.on=NO; return; }
         if (!ValidatedEndpoint([prefs stringForKey:EndpointKey]) || !ReadKey().length) {
             self.relaySwitch.on = NO; [self configure]; return;
         }
@@ -359,6 +366,47 @@ static NSString *MMTime(NSNumber *v) {
     }]];
     [self presentViewController:alert animated:YES completion:nil];
 }
+- (void)directMenu {
+    UIAlertController *alert=[UIAlertController alertControllerWithTitle:@"Direct Discord experiment"
+        message:@"No VPS required. This is a compatibility test; no listening history or real song data is sent to Discord. Authorize only your own approved application." preferredStyle:UIAlertControllerStyleAlert];
+    __weak MMPPreviewController *weakSelf=self;
+    [alert addAction:[UIAlertAction actionWithTitle:@"Set application ID" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        (void)a; [weakSelf directConfigure];
+    }]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Initialize / run preflight" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){ (void)a; MMPDirectInitialize(); [weakSelf refresh]; }]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Authorize Discord" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){
+        (void)a;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(0.4*NSEC_PER_SEC)),dispatch_get_main_queue(),^{ MMPDirectAuthorize(); [weakSelf refresh]; });
+    }]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Publish fixed test activity" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){ (void)a; MMPDirectPublishTest(); [weakSelf refresh]; }]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Clear test activity" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){ (void)a; MMPDirectClear(); [weakSelf refresh]; }]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Disconnect" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a){ (void)a; MMPDirectDisconnect(); [weakSelf refresh]; }]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Close" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+- (void)directConfigure {
+    UIAlertController *alert=[UIAlertController alertControllerWithTitle:@"Discord application ID"
+        message:@"Public numeric ID only. Never enter a client secret, password or user token. Changes require relaunch for an initialized SDK." preferredStyle:UIAlertControllerStyleAlert];
+    [alert addTextFieldWithConfigurationHandler:^(UITextField *f){
+        f.placeholder=@"Application ID"; f.keyboardType=UIKeyboardTypeNumberPad;
+        f.text=[NSUserDefaults.standardUserDefaults stringForKey:@"MMP3DiscordApplicationID"];
+    }];
+    __weak UIAlertController *weakAlert=alert; __weak MMPPreviewController *weakSelf=self;
+    [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Save" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){
+        (void)a; NSString *v=weakAlert.textFields.firstObject.text;
+        if (MMPDirectValidID(v)) [NSUserDefaults.standardUserDefaults setObject:v forKey:@"MMP3DiscordApplicationID"];
+        else {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(0.4*NSEC_PER_SEC)),dispatch_get_main_queue(),^{
+                UIAlertController *e=[UIAlertController alertControllerWithTitle:@"Invalid application ID" message:@"Enter a nonzero numeric Discord application ID." preferredStyle:UIAlertControllerStyleAlert];
+                [e addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];
+                [weakSelf presentViewController:e animated:YES completion:nil];
+            });
+        }
+        [weakSelf refresh];
+    }]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
 - (void)copySnapshot { [self refresh]; UIPasteboard.generalPasteboard.string=self.report.text; }
 - (void)close { [self dismissViewControllerAnimated:YES completion:nil]; }
 @end
@@ -369,11 +417,11 @@ static void MMPStage(NSString *stage) {
         if (!MMPStages) MMPStages = [NSMutableArray new];
         if ([MMPStages containsObject:stage]) return;
         [MMPStages addObject:stage];
-        NSLog(@"[YTMusicPresence 0.2.2] %@", stage);
+        NSLog(@"[YTMusicPresence 0.3.0] %@", stage);
         NSURL *docs = [[NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask] firstObject];
         if (!docs) return;
         NSURL *path = [docs URLByAppendingPathComponent:@"YTMusicPresence-launch.txt"];
-        NSString *report = [NSString stringWithFormat:@"YTMusicPresence 0.2.2\n%@\n%@\n", NSDate.date, [MMPStages componentsJoinedByString:@"\n"]];
+        NSString *report = [NSString stringWithFormat:@"YTMusicPresence 0.3.0\n%@\n%@\n", NSDate.date, [MMPStages componentsJoinedByString:@"\n"]];
         [report writeToURL:path atomically:YES encoding:NSUTF8StringEncoding error:NULL];
     }
 }
@@ -561,7 +609,7 @@ static BOOL MMPInstallMenuHook(void) {
 
 static MMPDebugLauncher *launcher;
 __attribute__((constructor)) static void MMPStart(void) {
-    NSLog(@"[YTMusicPresence 0.2.2] Dylib constructor ran");
+    NSLog(@"[YTMusicPresence 0.3.0] Dylib constructor ran");
     dispatch_async(dispatch_get_main_queue(), ^{
         [NSUserDefaults.standardUserDefaults registerDefaults:@{HidePausedKey:@YES}];
         launcher = [MMPDebugLauncher new];

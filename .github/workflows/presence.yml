@@ -1,10 +1,13 @@
-name: iOS Presence 0.2
+name: iOS Presence 0.3
 on:
   push:
     branches: [develop]
     paths:
       - 'tweak/Presence.m'
       - 'tweak/PlaybackClock.h'
+      - 'tweak/Direct*'
+      - 'tests/test_direct_id.c'
+      - 'scripts/build-presence.sh'
       - 'tests/test_playback_clock.c'
       - '.github/workflows/presence.yml'
   workflow_dispatch:
@@ -19,15 +22,13 @@ jobs:
         run: |
           cc -std=c11 -Wall -Wextra -Werror tests/test_playback_clock.c -lm -o /tmp/test-clock
           /tmp/test-clock
+          cc -std=c11 -Wall -Wextra -Werror tests/test_direct_id.c -o /tmp/test-direct-id
+          /tmp/test-direct-id
       - name: Compile arm64 iOS dylib
         run: |
           set -euxo pipefail
           mkdir -p dist
-          xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=15.0 \
-            -fobjc-arc -fmodules -dynamiclib -O2 -Wall -Wextra -Werror=format \
-            -framework Foundation -framework UIKit -framework MediaPlayer -framework Security \
-            -Wl,-install_name,@rpath/YTMusicPresence.dylib \
-            tweak/Presence.m -o dist/YTMusicPresence.dylib
+          bash scripts/build-presence.sh dist
           codesign --force --sign - dist/YTMusicPresence.dylib
           codesign --verify dist/YTMusicPresence.dylib
           xcrun lipo dist/YTMusicPresence.dylib -verify_arch arm64
@@ -36,7 +37,7 @@ jobs:
           (cd dist && shasum -a 256 YTMusicPresence.dylib > SHA256SUMS.txt)
       - uses: actions/upload-artifact@v4
         with:
-          name: YTMusicPresence-0.2.2-iOS-arm64
+          name: YTMusicPresence-0.3.0-preflight-iOS-arm64
           path: dist/
           if-no-files-found: error
           retention-days: 30
