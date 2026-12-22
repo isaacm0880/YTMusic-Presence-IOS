@@ -3,7 +3,7 @@
 #import <MediaPlayer/MediaPlayer.h>
 #import <math.h>
 
-// Diagnostic-only preview: no networking, credentials, hooks, file writes or playback changes.
+// Diagnostic-only preview: no networking, credentials, hooks or playback changes. Only local launch marker is written.
 static NSString *MMPString(id value) {
     return [value isKindOfClass:NSString.class] && [value length] ? value : @"(not available)";
 }
@@ -28,7 +28,7 @@ static NSString *MMPReport(NSDictionary *info) {
         return [[a description] compare:[b description]];
     }];
     return [NSString stringWithFormat:
-        @"MaxMusic Presence Debug 0.1.1\n"
+        @"MaxMusic Presence Debug 0.1.2\n"
          "Mode: local-only (no relay or Discord)\n"
          "Sample: %@\n"
          "iOS: %@\n"
@@ -110,19 +110,42 @@ static NSString *MMPReport(NSDictionary *info) {
 - (void)close { [self dismissViewControllerAnimated:YES completion:nil]; }
 @end
 
+static NSMutableArray<NSString *> *MMPStages;
+static void MMPStage(NSString *stage) {
+    @autoreleasepool {
+        if (!MMPStages) MMPStages = [NSMutableArray new];
+        if ([MMPStages containsObject:stage]) return;
+        [MMPStages addObject:stage];
+        NSLog(@"[MMPDebug 0.1.2] %@", stage);
+        NSURL *docs = [[NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask] firstObject];
+        if (!docs) return;
+        NSURL *path = [docs URLByAppendingPathComponent:@"MMPDebug-launch.txt"];
+        NSString *report = [NSString stringWithFormat:@"MMPDebug 0.1.2\n%@\n%@\n", NSDate.date, [MMPStages componentsJoinedByString:@"\n"]];
+        [report writeToURL:path atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+    }
+}
 static UIWindow *MMPWindow(void) {
+    UIWindow *fallback = nil;
     for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
-        if (![scene isKindOfClass:UIWindowScene.class] || scene.activationState != UISceneActivationStateForegroundActive) continue;
+        if (![scene isKindOfClass:UIWindowScene.class] ||
+            (scene.activationState != UISceneActivationStateForegroundActive && scene.activationState != UISceneActivationStateForegroundInactive)) continue;
         for (UIWindow *window in ((UIWindowScene *)scene).windows) {
-            if (window.isKeyWindow && window.rootViewController && window.windowLevel == UIWindowLevelNormal)
-                return window;
+            if (!window.rootViewController || window.hidden || window.alpha <= 0 || window.windowLevel != UIWindowLevelNormal) continue;
+            if (window.isKeyWindow) return window;
+            if (!fallback) fallback = window;
         }
     }
-    // Legacy lifecycle apps may not expose a foreground UIWindowScene.
     for (UIWindow *window in UIApplication.sharedApplication.windows) {
-        if (window.isKeyWindow && window.rootViewController && window.windowLevel == UIWindowLevelNormal) return window;
+        if (!window.rootViewController || window.hidden || window.alpha <= 0 || window.windowLevel != UIWindowLevelNormal) continue;
+        if (window.isKeyWindow) return window;
+        if (!fallback) fallback = window;
     }
-    return nil;
+    return fallback;
+}
+static UIViewController *MMPTop(UIWindow *window) {
+    UIViewController *top = window.rootViewController;
+    while (top.presentedViewController && !top.presentedViewController.isBeingDismissed) top = top.presentedViewController;
+    return top;
 }
 static BOOL MMPTarget(void) {
     NSString *bundle = NSBundle.mainBundle.bundleIdentifier.lowercaseString ?: @"";
@@ -134,14 +157,23 @@ static BOOL MMPTarget(void) {
 @property(nonatomic,weak) UIWindow *window;
 @property(nonatomic,strong) NSArray<NSLayoutConstraint *> *constraints;
 @property(nonatomic,strong) NSTimer *timer;
+@property(nonatomic,assign) BOOL announced;
 - (void)attach;
+- (void)announce;
+- (void)open;
 @end
 @implementation MMPDebugLauncher
 - (void)attach {
-    if (!MMPTarget()) return;
+    // This probe must be installed in a dedicated guest tweak folder.
+    MMPStage(MMPTarget() ? @"YouTube Music identity detected" : @"Guest identity not recognized; continuing diagnostic probe");
     UIWindow *window = MMPWindow();
-    if (!window) return;
-    if (self.window == window && self.button.superview == window) return;
+    if (!window) { MMPStage(@"Waiting for usable window"); return; }
+    MMPStage(@"Usable window found");
+    if (self.window == window && self.button.superview == window) {
+        if (window.subviews.lastObject != self.button) [window bringSubviewToFront:self.button];
+        [self announce];
+        return;
+    }
     if (!self.button) {
         self.button = [UIButton buttonWithType:UIButtonTypeSystem];
         [self.button setTitle:@"RPC Debug" forState:UIControlStateNormal];
@@ -165,6 +197,26 @@ static BOOL MMPTarget(void) {
         [self.button.heightAnchor constraintEqualToConstant:34]
     ];
     [NSLayoutConstraint activateConstraints:self.constraints];
+    [window bringSubviewToFront:self.button];
+    MMPStage(@"Debug button attached");
+    [self announce];
+}
+- (void)announce {
+    if (self.announced || UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
+    UIViewController *top = MMPTop(self.window);
+    if (!top || !top.viewIfLoaded.window || top.isBeingPresented || top.isBeingDismissed ||
+        [top isKindOfClass:UIAlertController.class]) return;
+    self.announced = YES;
+    MMPStage(@"Startup alert requested");
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Music Presence loaded"
+        message:@"Debug dylib 0.1.2 is running. Open the local diagnostics now or tap RPC Debug later."
+        preferredStyle:UIAlertControllerStyleAlert];
+    __weak MMPDebugLauncher *weakSelf = self;
+    [alert addAction:[UIAlertAction actionWithTitle:@"Open diagnostics" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [weakSelf open]; });
+    }]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Dismiss" style:UIAlertActionStyleCancel handler:nil]];
+    [top presentViewController:alert animated:YES completion:^{ MMPStage(@"Startup alert presented"); }];
 }
 - (void)open {
     UIViewController *top = self.window.rootViewController;
@@ -182,7 +234,9 @@ static BOOL MMPTarget(void) {
 
 static MMPDebugLauncher *launcher;
 __attribute__((constructor)) static void MMPStart(void) {
+    MMPStage(@"Dylib constructor ran");
     dispatch_async(dispatch_get_main_queue(), ^{
+        MMPStage(@"Main queue started");
         launcher = [MMPDebugLauncher new];
         [launcher attach];
         launcher.timer = [NSTimer scheduledTimerWithTimeInterval:2 repeats:YES block:^(NSTimer *timer) {
