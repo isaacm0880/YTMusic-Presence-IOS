@@ -12,6 +12,7 @@
 MMP_OPAQUE(Discord_Client);
 MMP_OPAQUE(Discord_ClientResult);
 MMP_OPAQUE(Discord_Activity);
+MMP_OPAQUE(Discord_ActivityTimestamps);
 MMP_OPAQUE(Discord_AuthorizationArgs);
 MMP_OPAQUE(Discord_AuthorizationCodeVerifier);
 MMP_OPAQUE(Discord_AuthorizationCodeChallenge);
@@ -68,6 +69,11 @@ enum { Discord_Client_Status_Ready=3, Discord_ActivityTypes_Listening=2, Discord
  X(void,Discord_Activity_SetType,(Discord_Activity *,Discord_ActivityTypes)) \
  X(void,Discord_Activity_SetDetails,(Discord_Activity *,Discord_String *)) \
  X(void,Discord_Activity_SetState,(Discord_Activity *,Discord_String *)) \
+ X(void,Discord_ActivityTimestamps_Init,(Discord_ActivityTimestamps *)) \
+ X(void,Discord_ActivityTimestamps_Drop,(Discord_ActivityTimestamps *)) \
+ X(void,Discord_ActivityTimestamps_SetStart,(Discord_ActivityTimestamps *,uint64_t)) \
+ X(void,Discord_ActivityTimestamps_SetEnd,(Discord_ActivityTimestamps *,uint64_t)) \
+ X(void,Discord_Activity_SetTimestamps,(Discord_Activity *,Discord_ActivityTimestamps *)) \
  X(void,Discord_Activity_Drop,(Discord_Activity *)) \
  X(void,Discord_Client_UpdateRichPresence,(Discord_Client *,Discord_Activity *,Discord_Client_UpdateRichPresenceCallback,Discord_FreeFn,void *)) \
  X(void,Discord_Client_ClearRichPresence,(Discord_Client *))

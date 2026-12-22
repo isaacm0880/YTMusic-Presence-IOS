@@ -1,6 +1,7 @@
 #import "DirectSDK.h"
 #import "DirectID.h"
 #import "DirectABI.h"
+#import "DirectPresencePolicy.h"
 #import <UIKit/UIKit.h>
 #import <dlfcn.h>
 #import <mach-o/dyld.h>
@@ -19,6 +20,9 @@ static NSUInteger authStartBackgroundPumps, authAttempts;
 static NSUInteger foregroundPumps, backgroundPumps;
 static NSDate *lastBackgroundPump;
 static BOOL blocksRelay;
+static BOOL liveEnabled;
+static NSUInteger liveAcknowledged, liveFailures;
+static NSString *liveStatus = @"Off (session only)";
 static NSString *AppID(void) { return [NSUserDefaults.standardUserDefaults stringForKey:IDKey] ?: @""; }
 BOOL MMPDirectValidID(NSString *value) {
     return [value isKindOfClass:NSString.class] && value.length > 0 &&
@@ -46,7 +50,7 @@ NSString *MMPDirectReport(void) {
         @"\n--- Direct Discord (experimental) ---\nSDK build: %@\nApplication ID: %@\n"
         "SDK version: %@\nLoader: %@\nSwift CoreMedia runtime: %@\nOAuth callback scheme: %@\nGuest plist declares callback: %@\n"
         "Discord query scheme declared: %@\n"
-        "SDK status: %@\nLast SDK operation: %@\nLast SDK result: %@\nAuthorization attempts: %lu\nAuthorization timing: %@\n"
+        "SDK status: %@\nLast SDK operation: %@\nLast SDK result: %@\nLive music sharing: %@\nLive updates acknowledged: %lu\nLive updates failed: %lu\nAuthorization attempts: %lu\nAuthorization timing: %@\n"
         "SDK foreground pumps: %lu\nSDK background pumps: %lu\nLast background pump: %@\n"
         "Plist declaration does not prove iOS/LiveContainer routes callbacks. No auth codes or tokens logged.\n",
         @"Runtime SDK adapter (1.11.25943)",
@@ -54,9 +58,10 @@ NSString *MMPDirectReport(void) {
         valid ? (SchemeDeclared(scheme) ? @"Yes" : @"No") : @"Unknown",
         [[NSBundle.mainBundle objectForInfoDictionaryKey:@"LSApplicationQueriesSchemes"] isKindOfClass:NSArray.class] &&
         [[NSBundle.mainBundle objectForInfoDictionaryKey:@"LSApplicationQueriesSchemes"] containsObject:@"discord"] ? @"Yes" : @"No",
-        status, operation, lastResult, (unsigned long)authAttempts, authTiming, (unsigned long)foregroundPumps, (unsigned long)backgroundPumps, lastBackgroundPump ?: @"none"];
+        status, operation, lastResult, liveStatus, (unsigned long)liveAcknowledged, (unsigned long)liveFailures, (unsigned long)authAttempts, authTiming, (unsigned long)foregroundPumps, (unsigned long)backgroundPumps, lastBackgroundPump ?: @"none"];
 }
 BOOL MMPDirectBlocksRelay(void) { return blocksRelay; }
+BOOL MMPDirectLiveEnabled(void) { return liveEnabled; }
 
 // SDK session and callbacks are driven on the main thread. No credentials persisted.
 static MMPDiscordAPI api;
@@ -67,6 +72,10 @@ static bool verifierValid, initialized, ready, attempted, authPending, publishin
 static uint64_t initializedID;
 static uintptr_t generation;
 static NSTimer *pump;
+static bool activityMayExist, liveRequest, failedLive, clearOnReady;
+static NSString *lastSignature;
+static MMPPresenceTimes lastTimes;
+static double lastLiveAttempt;
 static bool IsSDKName(NSString *path) {
     NSString *name=path.lastPathComponent;
     return [name isEqualToString:@"discord_partner_sdk.dylib"] || [name isEqualToString:@"discord_partner_sdk"];
@@ -179,7 +188,9 @@ static void *Context(void) { return reinterpret_cast<void *>(generation); }
 static bool IsCurrent(void *p) { return reinterpret_cast<uintptr_t>(p)==generation && blocksRelay; }
 static void StatusChanged(Discord_Client_Status s,Discord_Client_Error e,int32_t detail,void *p) {
     (void)p;
+    bool wasReady=ready;
     ready=blocksRelay && s==Discord_Client_Status_Ready;
+    if (wasReady && !ready) { lastSignature=nil; if (liveEnabled) liveStatus=@"Waiting for connection"; }
     status=ready ? @"Ready (authenticated)" : [NSString stringWithFormat:@"Status %d, error %d, detail %d",(int)s,(int)e,(int)detail];
 }
 static void StartPump(void) {
@@ -277,14 +288,41 @@ void MMPDirectAuthorize(void) {
     ReleaseString(scopes);
 }
 static Discord_String Borrow(const char *v) { return {(uint8_t *)v,strlen(v)}; }
+// Limit fields to 128 UTF-8 bytes without splitting Unicode graphemes.
+static NSString *Field(NSString *input) {
+    if (![input isKindOfClass:NSString.class]) return @"";
+    NSMutableString *out=[NSMutableString new];
+    __block NSUInteger n=0;
+    [input enumerateSubstringsInRange:NSMakeRange(0,input.length) options:NSStringEnumerationByComposedCharacterSequences
+        usingBlock:^(NSString *part,NSRange a,NSRange b,BOOL *stop) {
+            (void)a; (void)b;
+            NSUInteger bytes=[part lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
+            if (bytes>128-n) { *stop=YES; return; }
+            [out appendString:part]; n+=bytes;
+        }];
+    return out;
+}
+static void ClearActivity(void) {
+    if (!ready || publishing) { clearOnReady=activityMayExist; return; }
+    if (activityMayExist) api.Discord_Client_ClearRichPresence(&client);
+    activityMayExist=false; clearOnReady=false; lastSignature=nil; lastTimes={};
+}
 static void Published(Discord_ClientResult *r,void *ctx) {
-    bool ok=ResultOK(r,@"Publish test",IsCurrent(ctx));
-    if (!IsCurrent(ctx)) return;
-    publishing=false;
-    operation=ok ? @"Test update acknowledged; verify profile" : @"Test update rejected";
-    if (clearAfterPublish) { clearAfterPublish=false; MMPDirectClear(); }
+    bool current=IsCurrent(ctx);
+    bool wasLive=liveRequest;
+    bool ok=ResultOK(r,wasLive?@"Publish live":@"Publish test",current);
+    if (!current) return;
+    publishing=false; liveRequest=false;
+    if (wasLive) {
+        failedLive=!ok;
+        if (ok) { liveAcknowledged++; if (liveEnabled) liveStatus=@"Enabled · last update acknowledged"; }
+        else { liveFailures++; lastSignature=nil; if (liveEnabled) liveStatus=@"Enabled · retry after backoff"; }
+        operation=ok ? @"Live music update acknowledged" : @"Live music update rejected";
+    } else operation=ok ? @"Test update acknowledged; verify profile" : @"Test update rejected";
+    if (clearAfterPublish || clearOnReady) { clearAfterPublish=false; ClearActivity(); operation=@"Clear requested (verify profile)"; }
 }
 void MMPDirectPublishTest(void) {
+    if (liveEnabled) { operation=@"Stop live music sharing before test"; return; }
     if (!ready || !blocksRelay || publishing) { operation=@"Not ready or update pending"; return; }
     Discord_Activity a={};
     api.Discord_Activity_Init(&a);
@@ -292,19 +330,71 @@ void MMPDirectPublishTest(void) {
     Discord_String title=Borrow("Music Presence test"),detail=Borrow("iOS SDK compatibility");
     api.Discord_Activity_SetDetails(&a,&title);
     api.Discord_Activity_SetState(&a,&detail);
-    publishing=true; operation=@"Publishing fixed test activity";
+    publishing=true; liveRequest=false; activityMayExist=true; operation=@"Publishing fixed test activity";
+    api.Discord_Client_UpdateRichPresence(&client,&a,Published,FreeNoop,Context());
+    api.Discord_Activity_Drop(&a);
+}
+void MMPDirectEnableLive(void) {
+    if (!ready || !blocksRelay || publishing || clearOnReady ||
+        [NSUserDefaults.standardUserDefaults boolForKey:@"MMP2RelayEnabled"]) {
+        operation=@"Connect Discord, disable relay and wait for pending update first"; return;
+    }
+    if (liveEnabled) return;
+    liveEnabled=YES; liveStatus=@"Enabled · waiting for current playback";
+    lastSignature=nil; lastTimes={}; lastLiveAttempt=0; failedLive=false;
+}
+static double NumberOrNaN(id value) { return [value isKindOfClass:NSNumber.class] ? [value doubleValue] : NAN; }
+void MMPDirectTick(NSDictionary *snapshot) {
+    if (!ready || !blocksRelay || publishing) return;
+    if (clearOnReady) ClearActivity();
+    if (!liveEnabled) return;
+    NSString *state=snapshot[@"state"], *title=Field(snapshot[@"title"]);
+    bool playing=[state isEqual:@"playing"], paused=[state isEqual:@"paused"];
+    if ((!playing&&!paused)||!title.length) {
+        if (activityMayExist) { ClearActivity(); operation=@"Clear requested (no active playback)"; }
+        liveStatus=@"Enabled · no shared playback"; return;
+    }
+    NSString *artist=Field(snapshot[@"artist"]), *album=Field(snapshot[@"album"]);
+    NSString *description=artist.length?artist:@"Unknown artist";
+    if (album.length) description=[NSString stringWithFormat:@"%@ · %@",description,album];
+    if (paused) description=[@"Paused · " stringByAppendingString:description];
+    description=Field(description);
+    NSString *signature=[NSString stringWithFormat:@"%@\n%@\n%@\n%@",state,title,description,snapshot[@"track"]?:@""];
+    MMPPresenceTimes times={};
+    if (playing) times=MMPPresenceTime(NSDate.date.timeIntervalSince1970,NumberOrNaN(snapshot[@"position"]),NumberOrNaN(snapshot[@"duration"]),NumberOrNaN(snapshot[@"rate"]));
+    if ([lastSignature isEqualToString:signature] && !MMPPresenceTimeChanged(lastTimes,times)) return;
+    double now=NSProcessInfo.processInfo.systemUptime;
+    if (!MMPPresenceCanSend(now,lastLiveAttempt,failedLive)) return;
+    Discord_Activity a={};
+    api.Discord_Activity_Init(&a);
+    api.Discord_Activity_SetType(&a,Discord_ActivityTypes_Listening);
+    Discord_String detail=Borrow(title.UTF8String), line=Borrow(description.UTF8String);
+    api.Discord_Activity_SetDetails(&a,&detail);
+    api.Discord_Activity_SetState(&a,&line);
+    if (times.start_ms) {
+        Discord_ActivityTimestamps t={};
+        api.Discord_ActivityTimestamps_Init(&t);
+        api.Discord_ActivityTimestamps_SetStart(&t,times.start_ms);
+        api.Discord_ActivityTimestamps_SetEnd(&t,times.end_ms);
+        api.Discord_Activity_SetTimestamps(&a,&t);
+        api.Discord_ActivityTimestamps_Drop(&t);
+    }
+    lastSignature=signature; lastTimes=times; lastLiveAttempt=now;
+    publishing=true; liveRequest=true; activityMayExist=true; operation=@"Publishing live music";
     api.Discord_Client_UpdateRichPresence(&client,&a,Published,FreeNoop,Context());
     api.Discord_Activity_Drop(&a);
 }
 void MMPDirectClear(void) {
-    if (!ready) { operation=@"Not connected"; return; }
+    liveEnabled=NO; liveStatus=@"Off (session only)";
     if (publishing) { clearAfterPublish=true; operation=@"Clear queued after pending update"; return; }
-    api.Discord_Client_ClearRichPresence(&client); operation=@"Clear requested (verify profile)";
+    if (!ready) { clearOnReady=activityMayExist; operation=@"Not connected; clear queued if applicable"; return; }
+    ClearActivity(); operation=@"Clear requested (verify profile)";
 }
 void MMPDirectDisconnect(void) {
     if (!initialized) return;
-    if (publishing) { operation=@"Wait for pending update before disconnect"; return; }
-    if (ready) api.Discord_Client_ClearRichPresence(&client);
+    liveEnabled=NO; liveStatus=@"Off (session only)";
+    if (publishing) { clearAfterPublish=true; operation=@"Clear queued; wait for pending update before disconnect"; return; }
+    if (ready) ClearActivity();
     bool abort=authPending;
     ++generation; ready=false; authPending=false; blocksRelay=NO;
     if (abort) api.Discord_Client_AbortAuthorize(&client);

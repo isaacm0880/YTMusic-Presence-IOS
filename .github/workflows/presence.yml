@@ -1,4 +1,4 @@
-name: iOS Presence 0.3
+name: iOS Presence 0.4
 on:
   push:
     branches: [develop]
@@ -7,6 +7,7 @@ on:
       - 'tweak/PlaybackClock.h'
       - 'tweak/Direct*'
       - 'tests/test_direct_id.c'
+      - 'tests/test_direct_presence.c'
       - 'scripts/build-presence.sh'
       - 'tests/test_playback_clock.c'
       - '.github/workflows/presence.yml'
@@ -24,6 +25,8 @@ jobs:
           /tmp/test-clock
           cc -std=c11 -Wall -Wextra -Werror tests/test_direct_id.c -o /tmp/test-direct-id
           /tmp/test-direct-id
+          cc -std=c11 -Wall -Wextra -Werror tests/test_direct_presence.c -lm -o /tmp/test-direct-presence
+          /tmp/test-direct-presence
       - name: Compile arm64 iOS dylib
         run: |
           set -euxo pipefail
@@ -40,7 +43,7 @@ jobs:
           (cd dist && shasum -a 256 YTMusicPresence.dylib > SHA256SUMS.txt)
       - uses: actions/upload-artifact@v4
         with:
-          name: YTMusicPresence-0.3.4-runtime-iOS-arm64
+          name: YTMusicPresence-0.4.0-runtime-iOS-arm64
           path: dist/
           if-no-files-found: error
           retention-days: 30

@@ -6,7 +6,7 @@
 MMP_SDK_FUNCTIONS(CHECK)
 #undef CHECK
 #define HANDLE(n) _Static_assert(sizeof(n)==sizeof(void*) && offsetof(n,opaque)==0,"handle mismatch: " #n);
-HANDLE(Discord_Client) HANDLE(Discord_ClientResult) HANDLE(Discord_Activity)
+HANDLE(Discord_Client) HANDLE(Discord_ClientResult) HANDLE(Discord_Activity) HANDLE(Discord_ActivityTimestamps)
 HANDLE(Discord_AuthorizationArgs) HANDLE(Discord_AuthorizationCodeVerifier) HANDLE(Discord_AuthorizationCodeChallenge)
 _Static_assert(sizeof(Discord_String)==2*sizeof(void*) && offsetof(Discord_String,size)==sizeof(void*),"string mismatch");
 _Static_assert(sizeof(Discord_Client_Status)==4 && sizeof(Discord_Client_Error)==4 && sizeof(Discord_ActivityTypes)==4 && sizeof(Discord_AuthorizationTokenType)==4,"enum size");

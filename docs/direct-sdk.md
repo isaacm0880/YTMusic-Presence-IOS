@@ -1,10 +1,29 @@
-# 0.3.4 — direct Discord runtime experiment
+# 0.4.0 — direct Discord runtime experiment
 
 Unlike 0.3.0, this build can load the separately installed official iOS SDK
 1.11.25943 at runtime. The repository and CI artifact contain only our code,
 not the proprietary framework or its headers. The ABI table was checked
 against the supplied official device C header. Actual iPhone loading and OAuth
 remain device tests.
+
+## 0.4.0 Live music presence
+
+0.3.4 phone test confirmed real OAuth callback, authenticated Ready status,
+successful SDK publish callback, and visible Listening to YTMusic fixed test
+activity on the Discord profile. No relay was used. Add live music opt-in
+after Ready: Direct Discord > Enable live music presence. The track, artist,
+album and playback timestamps are sent to Discord. No tokens or listening
+history persisted. Sharing is off on each launch; Stop sharing / clear
+activity disables it immediately and requests clear when connected. The
+existing hide-when-paused switch clears activity on pause, otherwise the
+paused track is labeled and transmitted without timestamps. Updates dedupe
+metadata and timestamp anchors, with five-second minimum send interval and
+15-second retry backoff; clears are requested separately. SDK callbacks
+acknowledge updates but viewer visibility, timestamp rendering and clears
+must be verified physically. Artwork and track URL are not included;
+the local artwork object and external content ID are not verified public URLs.
+No automatic auth refresh after restart and no guarantee of network activity
+during iOS suspension.
 
 ## 0.3.4 YTMusicUltimate sign-in conflict
 
@@ -65,9 +84,7 @@ unverified on-device compatibility test, not proof of OAuth availability.
   scheme. LiveContainer guest declarations do not prove system routing.
 - Tap Authorize Discord only when ready; inspect callback status. No secrets
   or raw tokens are needed. Manual retries after failed authorization before token exchange are supported. If Ready, publish the fixed
-  test activity, verify from Discord, then clear and disconnect. This does not
-  publish actual music metadata, store tokens, refresh tokens or reconnect
-  automatically. Clear is a request, not confirmation. Background pump counts
+  test activity, verify from Discord, then clear and disconnect. The fixed test does not share music by itself; live music requires the separate opt-in. No token storage, refresh or automatic reauthorization. Clear is a request, not confirmation. Background pump counts
   are execution evidence only.
 - If the OAuth callback never returns, stop and report the results. Do not
   extract Discord user tokens or implement an unofficial gateway.

@@ -9,6 +9,9 @@ BOOL MMPDirectBlocksRelay(void);
 void MMPDirectInitialize(void);
 void MMPDirectAuthorize(void);
 void MMPDirectPublishTest(void);
+BOOL MMPDirectLiveEnabled(void);
+void MMPDirectEnableLive(void);
+void MMPDirectTick(NSDictionary *snapshot);
 void MMPDirectClear(void);
 void MMPDirectDisconnect(void);
 #ifdef __cplusplus
