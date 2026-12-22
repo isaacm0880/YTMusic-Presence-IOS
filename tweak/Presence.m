@@ -1,0 +1,453 @@
+#import <Foundation/Foundation.h>
+#import <UIKit/UIKit.h>
+#import <MediaPlayer/MediaPlayer.h>
+#import <math.h>
+#import <Security/Security.h>
+
+// Optional relay transport; local-only by default. No Discord SDK publishing.
+static NSString * const EndpointKey = @"MMP2RelayEndpoint";
+static NSString * const EnabledKey = @"MMP2RelayEnabled";
+static NSString * const Service = @"uk.sac.ytmusicpresence.v2";
+static BOOL inFlight = NO;
+static BOOL activeSent = NO;
+static NSString * const HidePausedKey = @"MMP2HidePaused";
+static NSString *relayStatus = @"Local mode";
+static NSUInteger foregroundSamples, backgroundSamples;
+static NSDate *lastBackgroundSample;
+static NSTimeInterval lastRelayAttempt;
+
+static NSMutableDictionary *KeyQuery(void) {
+    return [@{(__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
+              (__bridge id)kSecAttrService: Service,
+              (__bridge id)kSecAttrAccount: @"relay-write-key"} mutableCopy];
+}
+static NSString *ReadKey(void) {
+    NSMutableDictionary *q = KeyQuery();
+    q[(__bridge id)kSecReturnData] = @YES;
+    CFTypeRef raw = NULL;
+    if (SecItemCopyMatching((__bridge CFDictionaryRef)q, &raw) != errSecSuccess) return nil;
+    return [[NSString alloc] initWithData:CFBridgingRelease(raw) encoding:NSUTF8StringEncoding];
+}
+static BOOL SaveKey(NSString *key) {
+    NSMutableDictionary *q = KeyQuery();
+    NSData *data = [key dataUsingEncoding:NSUTF8StringEncoding];
+    NSDictionary *change = @{(__bridge id)kSecValueData: data};
+    OSStatus status = SecItemUpdate((__bridge CFDictionaryRef)q, (__bridge CFDictionaryRef)change);
+    if (status == errSecItemNotFound) {
+        [q addEntriesFromDictionary:change];
+        q[(__bridge id)kSecAttrAccessible] = (__bridge id)kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly;
+        status = SecItemAdd((__bridge CFDictionaryRef)q, NULL);
+    }
+    return status == errSecSuccess;
+}
+static NSURL *ValidatedEndpoint(NSString *input) {
+    NSURLComponents *c = [NSURLComponents componentsWithString:input ?: @""];
+    if (![c.scheme.lowercaseString isEqualToString:@"https"] || !c.host.length || c.user || c.password ||
+        c.query || c.fragment || (c.path.length && ![c.path isEqualToString:@"/"])) return nil;
+    c.path = @"/v1/playback";
+    return c.URL;
+}
+
+@interface MMPNoRedirect : NSObject <NSURLSessionTaskDelegate>
+@end
+@implementation MMPNoRedirect
+- (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task
+    willPerformHTTPRedirection:(NSHTTPURLResponse *)response newRequest:(NSURLRequest *)request
+    completionHandler:(void (^)(NSURLRequest *))completionHandler {
+    completionHandler(nil);
+}
+@end
+
+static NSURLSession *RelaySession(void) {
+    static NSURLSession *session;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSURLSessionConfiguration *config = [NSURLSessionConfiguration ephemeralSessionConfiguration];
+        config.timeoutIntervalForRequest = 8;
+        config.timeoutIntervalForResource = 12;
+        config.HTTPCookieStorage = nil;
+        config.URLCredentialStorage = nil;
+        session = [NSURLSession sessionWithConfiguration:config delegate:[MMPNoRedirect new] delegateQueue:nil];
+    });
+    return session;
+}
+
+static NSString *TextField(id value) {
+    if (![value isKindOfClass:NSString.class]) return @"";
+    NSString *s = value;
+    if (s.length > 256) {
+        NSRange r = [s rangeOfComposedCharacterSequencesForRange:NSMakeRange(0, 250)];
+        if (NSMaxRange(r) > 256) return @"";
+        return [s substringWithRange:r];
+    }
+    return s;
+}
+
+static NSNumber *Timing(id value, double max) {
+    if (![value isKindOfClass:NSNumber.class]) return nil;
+    double n = [value doubleValue];
+    return isfinite(n) && n >= 0 && n <= max ? @(n) : nil;
+}
+
+static NSDictionary *Snapshot(void) {
+    NSDictionary *info = MPNowPlayingInfoCenter.defaultCenter.nowPlayingInfo;
+    NSString *title = TextField(info[MPMediaItemPropertyTitle]);
+    NSNumber *rate = Timing(info[MPNowPlayingInfoPropertyPlaybackRate], 4);
+    // Fail closed rather than guess playing when rate is absent.
+    if (!title.length || !rate || (rate.doubleValue <= 0 && [NSUserDefaults.standardUserDefaults boolForKey:HidePausedKey])) return @{@"state": @"stopped"};
+    NSMutableDictionary *body = [@{@"state": rate.doubleValue > 0 ? @"playing" : @"paused", @"title": title,
+        @"artist": TextField(info[MPMediaItemPropertyArtist]),
+        @"album": TextField(info[MPMediaItemPropertyAlbumTitle]), @"rate": rate} mutableCopy];
+    NSNumber *position = Timing(info[MPNowPlayingInfoPropertyElapsedPlaybackTime], 86400);
+    NSNumber *duration = Timing(info[MPMediaItemPropertyPlaybackDuration], 86400);
+    if (duration.doubleValue > 0) body[@"duration"] = duration;
+    if (position && (!body[@"duration"] || position.doubleValue <= duration.doubleValue)) body[@"position"] = position;
+    return body;
+}
+
+// Call exclusively on the main queue; no overlapping requests or automatic redirects.
+static void Send(NSDictionary *body, NSURL *url, NSString *key) {
+    if (inFlight || !url || !key.length) return;
+    NSData *data = [NSJSONSerialization dataWithJSONObject:body options:0 error:NULL];
+    if (!data) return;
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url];
+    req.HTTPMethod = @"POST";
+    [req setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+    [req setValue:[@"Bearer " stringByAppendingString:key] forHTTPHeaderField:@"Authorization"];
+    req.HTTPBody = data;
+    inFlight = YES;
+    relayStatus = @"Sending to relay";
+    // A failed or lost response may still have stored metadata; arrange a later clear.
+    if (![body[@"state"] isEqual:@"stopped"]) activeSent = YES;
+    [[RelaySession() dataTaskWithRequest:req completionHandler:^(NSData *responseData, NSURLResponse *response, NSError *error) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            inFlight = NO;
+            NSInteger status = [response isKindOfClass:NSHTTPURLResponse.class] ? [(NSHTTPURLResponse *)response statusCode] : 0;
+            relayStatus = error ? @"Relay request failed" : [NSString stringWithFormat:@"Relay HTTP %ld (Discord disabled)", (long)status];
+            if (!error && status >= 200 && status < 300 && [body[@"state"] isEqual:@"stopped"]) activeSent = NO;
+        });
+    }] resume];
+}
+
+static void Tick(void) {
+    NSUserDefaults *prefs = NSUserDefaults.standardUserDefaults;
+    if (UIApplication.sharedApplication.applicationState == UIApplicationStateBackground) {
+        backgroundSamples++;
+        lastBackgroundSample = NSDate.date;
+    } else foregroundSamples++;
+    if (![prefs boolForKey:EnabledKey]) return;
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    if (inFlight || (lastRelayAttempt > 0 && now - lastRelayAttempt < 15)) return;
+    NSURL *url = ValidatedEndpoint([prefs stringForKey:EndpointKey]);
+    NSString *key = ReadKey();
+    if (!url || !key.length) { relayStatus = @"Relay configuration unavailable"; return; }
+    NSDictionary *body = Snapshot();
+    if ([body[@"state"] isEqual:@"stopped"] && !activeSent) return;
+    lastRelayAttempt = now;
+    Send(body, url, key);
+}
+
+static NSString *MMPString(id value) {
+    return [value isKindOfClass:NSString.class] && [value length] ? value : @"(not available)";
+}
+static NSString *MMPNumber(id value) {
+    if (![value isKindOfClass:NSNumber.class] || !isfinite([value doubleValue]))
+        return @"(not available)";
+    return [NSString stringWithFormat:@"%.2f", [value doubleValue]];
+}
+static NSDictionary *MMPInfo(void) {
+    return MPNowPlayingInfoCenter.defaultCenter.nowPlayingInfo ?: @{};
+}
+static NSString *MMPReport(NSDictionary *info) {
+    id rate = info[MPNowPlayingInfoPropertyPlaybackRate];
+    NSString *state = @"Unknown — no rate";
+    if (!info.count) state = @"No metadata";
+    else if ([rate isKindOfClass:NSNumber.class] && isfinite([rate doubleValue]))
+        state = [rate doubleValue] > 0 ? @"Playing" : @"Paused / stopped";
+    id artwork = info[MPMediaItemPropertyArtwork];
+    NSString *art = [artwork isKindOfClass:MPMediaItemArtwork.class]
+        ? @"Available (local artwork object)" : @"Not available";
+    NSArray *keys = [[info allKeys] sortedArrayUsingComparator:^NSComparisonResult(id a, id b) {
+        return [[a description] compare:[b description]];
+    }];
+    return [NSString stringWithFormat:
+        @"YTMusic Discord Presence 0.2.0\n"
+         "Mode: %@\n"
+         "Sample: %@\n"
+         "iOS: %@\n"
+         "App bundle: %@\n"
+         "App version: %@\n\n"
+         "State: %@\n"
+         "Title: %@\n"
+         "Artist: %@\n"
+         "Album: %@\n"
+         "Position (raw seconds): %@\n"
+         "Duration (seconds): %@\n"
+         "Playback rate: %@\n"
+         "Artwork: %@\n"
+         "External content ID: %@\n"
+         "Metadata keys: %@\nBackground timer samples: %lu\nForeground timer samples: %lu\nLast background sample: %@\n\n"
+         "Position is the raw Now Playing value, not an extrapolated clock. External content ID is not a verified video ID.",
+        [NSUserDefaults.standardUserDefaults boolForKey:EnabledKey] ? relayStatus : @"Local preview (no network)", NSDate.date, UIDevice.currentDevice.systemVersion, NSBundle.mainBundle.bundleIdentifier ?: @"Unknown",
+        [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"Unknown",
+        state, MMPString(info[MPMediaItemPropertyTitle]), MMPString(info[MPMediaItemPropertyArtist]),
+        MMPString(info[MPMediaItemPropertyAlbumTitle]), MMPNumber(info[MPNowPlayingInfoPropertyElapsedPlaybackTime]),
+        MMPNumber(info[MPMediaItemPropertyPlaybackDuration]), MMPNumber(rate), art,
+        MMPString(info[MPNowPlayingInfoPropertyExternalContentIdentifier]), [keys componentsJoinedByString:@", "], (unsigned long)backgroundSamples, (unsigned long)foregroundSamples, lastBackgroundSample ?: @"none"];
+}
+
+static NSString *MMTime(NSNumber *v) {
+    if (!v) return @"--:--";
+    NSInteger seconds = (NSInteger)v.doubleValue;
+    return [NSString stringWithFormat:@"%ld:%02ld", (long)(seconds/60), (long)(seconds%60)];
+}
+@interface MMPPreviewController : UIViewController
+@property(nonatomic,strong) UITextView *report;
+@property(nonatomic,strong) NSTimer *timer;
+@property(nonatomic,strong) UILabel *titleLabel;
+@property(nonatomic,strong) UILabel *artistLabel;
+@property(nonatomic,strong) UILabel *progressLabel;
+@property(nonatomic,strong) UILabel *statusLabel;
+@property(nonatomic,strong) UIImageView *art;
+@property(nonatomic,strong) UIProgressView *progress;
+@property(nonatomic,strong) UISwitch *relaySwitch;
+@property(nonatomic,strong) UISwitch *pauseSwitch;
+@property(nonatomic,strong) UIButton *configureButton;
+@property(nonatomic,copy) NSString *artIdentifier;
+@end
+@implementation MMPPreviewController
+- (UILabel *)label:(NSString *)text size:(CGFloat)size bold:(BOOL)bold {
+    UILabel *l = [UILabel new]; l.text = text; l.numberOfLines = 2;
+    l.font = bold ? [UIFont boldSystemFontOfSize:size] : [UIFont systemFontOfSize:size];
+    l.textColor = bold ? UIColor.labelColor : UIColor.secondaryLabelColor;
+    return l;
+}
+- (UIStackView *)switchRow:(NSString *)title toggle:(UISwitch *)toggle {
+    UILabel *label = [self label:title size:15 bold:YES];
+    UIStackView *row = [[UIStackView alloc] initWithArrangedSubviews:@[label, toggle]];
+    row.axis = UILayoutConstraintAxisHorizontal; row.alignment = UIStackViewAlignmentCenter; row.distribution = UIStackViewDistributionEqualSpacing;
+    return row;
+}
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = @"Music Presence";
+    self.view.backgroundColor = UIColor.systemBackgroundColor;
+    self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone target:self action:@selector(close)];
+    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:@"Copy" style:UIBarButtonItemStylePlain target:self action:@selector(copySnapshot)];
+    self.art = [UIImageView new]; self.art.contentMode = UIViewContentModeScaleAspectFill; self.art.clipsToBounds = YES;
+    self.art.layer.cornerRadius = 10; self.art.backgroundColor = UIColor.secondarySystemBackgroundColor;
+    [self.art.widthAnchor constraintEqualToConstant:84].active = YES; [self.art.heightAnchor constraintEqualToConstant:84].active = YES;
+    self.titleLabel = [self label:@"No song" size:20 bold:YES]; self.artistLabel = [self label:@"" size:14 bold:NO];
+    UIStackView *titles = [[UIStackView alloc] initWithArrangedSubviews:@[self.titleLabel,self.artistLabel]];
+    titles.axis = UILayoutConstraintAxisVertical; titles.spacing = 4;
+    UIStackView *track = [[UIStackView alloc] initWithArrangedSubviews:@[self.art,titles]];
+    track.axis = UILayoutConstraintAxisHorizontal; track.alignment = UIStackViewAlignmentCenter; track.spacing = 12;
+    self.progress = [UIProgressView new]; self.progress.progressTintColor = UIColor.systemGreenColor;
+    self.progressLabel = [self label:@"" size:13 bold:NO];
+    self.statusLabel = [self label:@"Local preview" size:13 bold:NO];
+    self.relaySwitch = [UISwitch new]; [self.relaySwitch addTarget:self action:@selector(relayChanged) forControlEvents:UIControlEventValueChanged];
+    self.pauseSwitch = [UISwitch new]; [self.pauseSwitch addTarget:self action:@selector(pauseChanged) forControlEvents:UIControlEventValueChanged];
+    self.configureButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    [self.configureButton setTitle:@"Configure HTTPS relay" forState:UIControlStateNormal];
+    [self.configureButton addTarget:self action:@selector(configure) forControlEvents:UIControlEventTouchUpInside];
+    UIStackView *header = [[UIStackView alloc] initWithArrangedSubviews:@[track,self.progress,self.progressLabel,self.statusLabel,
+        [self switchRow:@"Enable VPS relay" toggle:self.relaySwitch], [self switchRow:@"Hide when paused" toggle:self.pauseSwitch], self.configureButton]];
+    header.axis = UILayoutConstraintAxisVertical; header.spacing = 9; header.translatesAutoresizingMaskIntoConstraints = NO;
+    self.report = [UITextView new]; self.report.editable = NO; self.report.font = [UIFont monospacedSystemFontOfSize:12 weight:UIFontWeightRegular]; self.report.textColor = UIColor.labelColor; self.report.backgroundColor = UIColor.secondarySystemBackgroundColor; self.report.layer.cornerRadius = 8; self.report.translatesAutoresizingMaskIntoConstraints = NO;
+    UIScrollView *scroll = [UIScrollView new]; scroll.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.view addSubview:scroll]; [scroll addSubview:header]; [scroll addSubview:self.report];
+    UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
+    [NSLayoutConstraint activateConstraints:@[
+        [scroll.topAnchor constraintEqualToAnchor:safe.topAnchor], [scroll.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor],
+        [scroll.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor], [scroll.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor],
+        [header.topAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.topAnchor constant:12],
+        [header.leadingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.leadingAnchor constant:16],
+        [header.trailingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.trailingAnchor constant:-16],
+        [header.widthAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.widthAnchor constant:-32],
+        [self.report.topAnchor constraintEqualToAnchor:header.bottomAnchor constant:14],
+        [self.report.leadingAnchor constraintEqualToAnchor:header.leadingAnchor], [self.report.trailingAnchor constraintEqualToAnchor:header.trailingAnchor],
+        [self.report.heightAnchor constraintEqualToConstant:300],
+        [self.report.bottomAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.bottomAnchor constant:-16]
+    ]];
+}
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated]; [self refresh];
+    __weak MMPPreviewController *weakSelf = self;
+    self.timer = [NSTimer scheduledTimerWithTimeInterval:1 repeats:YES block:^(NSTimer *timer) { [weakSelf refresh]; }];
+}
+- (void)viewDidDisappear:(BOOL)animated { [super viewDidDisappear:animated]; [self.timer invalidate]; self.timer = nil; }
+- (void)refresh {
+    NSDictionary *info = MMPInfo(); NSUserDefaults *prefs = NSUserDefaults.standardUserDefaults;
+    self.titleLabel.text = MMPString(info[MPMediaItemPropertyTitle]);
+    NSString *artist = TextField(info[MPMediaItemPropertyArtist]), *album = TextField(info[MPMediaItemPropertyAlbumTitle]);
+    self.artistLabel.text = album.length ? [NSString stringWithFormat:@"%@ · %@", artist, album] : artist;
+    NSNumber *position = Timing(info[MPNowPlayingInfoPropertyElapsedPlaybackTime],86400), *duration = Timing(info[MPMediaItemPropertyPlaybackDuration],86400);
+    self.progress.progress = duration.doubleValue > 0 ? MIN(1, position.doubleValue/duration.doubleValue) : 0;
+    self.progressLabel.text = [NSString stringWithFormat:@"%@ / %@ · raw playback time", MMTime(position), MMTime(duration)];
+    NSString *identity = [NSString stringWithFormat:@"%@|%@|%@", MMPString(info[MPNowPlayingInfoPropertyExternalContentIdentifier]), self.titleLabel.text, artist];
+    MPMediaItemArtwork *artwork = info[MPMediaItemPropertyArtwork];
+    if (![identity isEqual:self.artIdentifier] || (!self.art.image && [artwork isKindOfClass:MPMediaItemArtwork.class])) {
+        self.artIdentifier = identity;
+        self.art.image = [artwork isKindOfClass:MPMediaItemArtwork.class] ? [artwork imageWithSize:CGSizeMake(168,168)] : nil;
+    }
+    self.relaySwitch.on = [prefs boolForKey:EnabledKey]; self.pauseSwitch.on = [prefs boolForKey:HidePausedKey];
+    self.configureButton.enabled = !self.relaySwitch.on;
+    self.statusLabel.text = self.relaySwitch.on ? relayStatus : @"Local preview • no network • Discord publishing pending";
+    CGPoint offset = self.report.contentOffset; self.report.text = MMPReport(info); [self.report setContentOffset:offset animated:NO];
+}
+- (void)pauseChanged { [NSUserDefaults.standardUserDefaults setBool:self.pauseSwitch.on forKey:HidePausedKey]; }
+- (void)relayChanged {
+    NSUserDefaults *prefs = NSUserDefaults.standardUserDefaults;
+    if (self.relaySwitch.on) {
+        if (!ValidatedEndpoint([prefs stringForKey:EndpointKey]) || !ReadKey().length) {
+            self.relaySwitch.on = NO; [self configure]; return;
+        }
+        [prefs setBool:YES forKey:EnabledKey]; lastRelayAttempt = 0; Tick();
+    } else {
+        [prefs setBool:NO forKey:EnabledKey];
+        if (activeSent) Send(@{@"state":@"stopped"}, ValidatedEndpoint([prefs stringForKey:EndpointKey]),ReadKey());
+        relayStatus = @"Local mode";
+    }
+    [self refresh];
+}
+- (void)configure {
+    NSUserDefaults *prefs = NSUserDefaults.standardUserDefaults;
+    if ([prefs boolForKey:EnabledKey]) return;
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"HTTPS relay" message:@"Save a private relay origin and write key. Saving does not enable network sharing." preferredStyle:UIAlertControllerStyleAlert];
+    [alert addTextFieldWithConfigurationHandler:^(UITextField *f){ f.placeholder=@"https://presence.example.com"; f.text=[prefs stringForKey:EndpointKey]; f.keyboardType=UIKeyboardTypeURL; f.autocapitalizationType=UITextAutocapitalizationTypeNone; f.autocorrectionType=UITextAutocorrectionTypeNo; }];
+    [alert addTextFieldWithConfigurationHandler:^(UITextField *f){ f.placeholder=@"Write key (32+ characters)"; f.secureTextEntry=YES; f.autocapitalizationType=UITextAutocapitalizationTypeNone; f.autocorrectionType=UITextAutocorrectionTypeNo; }];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Forget" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a){ [prefs removeObjectForKey:EndpointKey]; SecItemDelete((__bridge CFDictionaryRef)KeyQuery()); }]];
+    __weak UIAlertController *weakAlert = alert; __weak MMPPreviewController *weakSelf = self;
+    [alert addAction:[UIAlertAction actionWithTitle:@"Save" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){
+        NSString *server=weakAlert.textFields.firstObject.text, *key=weakAlert.textFields.lastObject.text;
+        if (!ValidatedEndpoint(server) || key.length < 32 || ![key canBeConvertedToEncoding:NSASCIIStringEncoding] || [key rangeOfCharacterFromSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].location!=NSNotFound || !SaveKey(key)) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(0.5*NSEC_PER_SEC)),dispatch_get_main_queue(),^{
+                UIAlertController *e=[UIAlertController alertControllerWithTitle:@"Not saved" message:@"Check HTTPS origin, key length and Keychain access." preferredStyle:UIAlertControllerStyleAlert];
+                [e addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]]; [weakSelf presentViewController:e animated:YES completion:nil];
+            }); return;
+        }
+        [prefs setObject:server forKey:EndpointKey]; [weakSelf refresh];
+    }]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+- (void)copySnapshot { [self refresh]; UIPasteboard.generalPasteboard.string=self.report.text; }
+- (void)close { [self dismissViewControllerAnimated:YES completion:nil]; }
+@end
+
+static NSMutableArray<NSString *> *MMPStages;
+static void MMPStage(NSString *stage) {
+    @autoreleasepool {
+        if (!MMPStages) MMPStages = [NSMutableArray new];
+        if ([MMPStages containsObject:stage]) return;
+        [MMPStages addObject:stage];
+        NSLog(@"[YTMusicPresence 0.2.0] %@", stage);
+        NSURL *docs = [[NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask] firstObject];
+        if (!docs) return;
+        NSURL *path = [docs URLByAppendingPathComponent:@"YTMusicPresence-launch.txt"];
+        NSString *report = [NSString stringWithFormat:@"YTMusicPresence 0.2.0\n%@\n%@\n", NSDate.date, [MMPStages componentsJoinedByString:@"\n"]];
+        [report writeToURL:path atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+    }
+}
+static UIWindow *MMPWindow(void) {
+    UIWindow *fallback = nil;
+    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+        if (![scene isKindOfClass:UIWindowScene.class] ||
+            (scene.activationState != UISceneActivationStateForegroundActive && scene.activationState != UISceneActivationStateForegroundInactive)) continue;
+        for (UIWindow *window in ((UIWindowScene *)scene).windows) {
+            if (!window.rootViewController || window.hidden || window.alpha <= 0 || window.windowLevel != UIWindowLevelNormal) continue;
+            if (window.isKeyWindow) return window;
+            if (!fallback) fallback = window;
+        }
+    }
+    for (UIWindow *window in UIApplication.sharedApplication.windows) {
+        if (!window.rootViewController || window.hidden || window.alpha <= 0 || window.windowLevel != UIWindowLevelNormal) continue;
+        if (window.isKeyWindow) return window;
+        if (!fallback) fallback = window;
+    }
+    return fallback;
+}
+static UIViewController *MMPTop(UIWindow *window) {
+    UIViewController *top = window.rootViewController;
+    while (top.presentedViewController && !top.presentedViewController.isBeingDismissed) top = top.presentedViewController;
+    return top;
+}
+static BOOL MMPTarget(void) {
+    NSString *bundle = NSBundle.mainBundle.bundleIdentifier.lowercaseString ?: @"";
+    return [bundle containsString:@"youtubemusic"] || NSClassFromString(@"YTMAvatarAccountView") != Nil || NSClassFromString(@"YTPlayerViewController") != Nil;
+}
+
+@interface MMPDebugLauncher : NSObject
+@property(nonatomic,strong) UIButton *button;
+@property(nonatomic,weak) UIWindow *window;
+@property(nonatomic,strong) NSArray<NSLayoutConstraint *> *constraints;
+@property(nonatomic,strong) NSTimer *timer;
+- (void)attach;
+- (void)open;
+@end
+@implementation MMPDebugLauncher
+- (void)attach {
+    if (!MMPTarget()) return;
+    MMPStage(@"YouTube Music identity detected");
+    UIWindow *window = MMPWindow();
+    if (!window) { MMPStage(@"Waiting for usable window"); return; }
+    MMPStage(@"Usable window found");
+    if (self.window == window && self.button.superview == window) {
+        if (window.subviews.lastObject != self.button) [window bringSubviewToFront:self.button];
+        return;
+    }
+    if (!self.button) {
+        self.button = [UIButton buttonWithType:UIButtonTypeSystem];
+        [self.button setTitle:@"Presence" forState:UIControlStateNormal];
+        [self.button setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
+        self.button.titleLabel.font = [UIFont boldSystemFontOfSize:12];
+        self.button.backgroundColor = [UIColor colorWithRed:0.18 green:0.25 blue:0.46 alpha:0.92];
+        self.button.layer.cornerRadius = 16;
+        self.button.accessibilityLabel = @"Music Presence";
+        self.button.translatesAutoresizingMaskIntoConstraints = NO;
+        [self.button addTarget:self action:@selector(open) forControlEvents:UIControlEventTouchUpInside];
+    }
+    [NSLayoutConstraint deactivateConstraints:self.constraints ?: @[]];
+    [self.button removeFromSuperview];
+    self.window = window;
+    [window addSubview:self.button];
+    UILayoutGuide *safe = window.safeAreaLayoutGuide;
+    self.constraints = @[
+        [self.button.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-8],
+        [self.button.centerYAnchor constraintEqualToAnchor:safe.centerYAnchor constant:-80],
+        [self.button.widthAnchor constraintEqualToConstant:86],
+        [self.button.heightAnchor constraintEqualToConstant:34]
+    ];
+    [NSLayoutConstraint activateConstraints:self.constraints];
+    [window bringSubviewToFront:self.button];
+    MMPStage(@"Debug button attached");
+}
+- (void)open {
+    UIViewController *top = self.window.rootViewController;
+    while (top.presentedViewController && !top.presentedViewController.isBeingDismissed)
+        top = top.presentedViewController;
+    if (!top || [top isKindOfClass:UIAlertController.class] ||
+        ([top isKindOfClass:UINavigationController.class] &&
+         [((UINavigationController *)top).topViewController isKindOfClass:MMPPreviewController.class])) return;
+    MMPPreviewController *preview = [MMPPreviewController new];
+    UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:preview];
+    nav.modalPresentationStyle = UIModalPresentationFullScreen;
+    [top presentViewController:nav animated:YES completion:nil];
+}
+@end
+
+static MMPDebugLauncher *launcher;
+__attribute__((constructor)) static void MMPStart(void) {
+    NSLog(@"[YTMusicPresence 0.2.0] Dylib constructor ran");
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [NSUserDefaults.standardUserDefaults registerDefaults:@{HidePausedKey:@YES}];
+        launcher = [MMPDebugLauncher new];
+        [launcher attach];
+        launcher.timer = [NSTimer scheduledTimerWithTimeInterval:5 repeats:YES block:^(NSTimer *timer) {
+            [launcher attach];
+            if (MMPTarget()) Tick();
+        }];
+        [[NSNotificationCenter defaultCenter] addObserverForName:UIApplicationDidBecomeActiveNotification
+            object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) { [launcher attach]; }];
+    });
+}

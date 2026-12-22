@@ -1,0 +1,36 @@
+name: iOS Presence 0.2
+on:
+  push:
+    branches: [develop]
+    paths:
+      - 'tweak/Presence.m'
+      - '.github/workflows/presence.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile arm64 iOS dylib
+        run: |
+          set -euxo pipefail
+          mkdir -p dist
+          xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=15.0 \
+            -fobjc-arc -fmodules -dynamiclib -O2 -Wall -Wextra -Werror=format \
+            -framework Foundation -framework UIKit -framework MediaPlayer -framework Security \
+            -Wl,-install_name,@rpath/YTMusicPresence.dylib \
+            tweak/Presence.m -o dist/YTMusicPresence.dylib
+          codesign --force --sign - dist/YTMusicPresence.dylib
+          codesign --verify dist/YTMusicPresence.dylib
+          xcrun lipo dist/YTMusicPresence.dylib -verify_arch arm64
+          xcrun otool -hv dist/YTMusicPresence.dylib
+          xcrun vtool -show-build dist/YTMusicPresence.dylib
+          (cd dist && shasum -a 256 YTMusicPresence.dylib > SHA256SUMS.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: YTMusicPresence-0.2.0-iOS-arm64
+          path: dist/
+          if-no-files-found: error
+          retention-days: 30
