@@ -8,8 +8,8 @@ mkdir -p "$out"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 common=(-arch arm64 -miphoneos-version-min=15.1 -fobjc-arc -fmodules -O2 -Wall -Wextra -Werror=format)
-sdkflags=()
-linkflags=()
+sdkflags=(-DMMP_WITH_SOCIAL_SDK=0)
+linkflags=(-Wl,-rpath,@loader_path)
 if [[ -n "$sdk" ]]; then
   [[ -f "$sdk/discord_partner_sdk.framework/Headers/discordpp.h" ]] || { echo "Expected official iOS device framework inside supplied directory" >&2; exit 1; }
   xcrun lipo "$sdk/discord_partner_sdk.framework/discord_partner_sdk" -verify_arch arm64
