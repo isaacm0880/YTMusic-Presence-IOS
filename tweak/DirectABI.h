@@ -12,6 +12,7 @@
 MMP_OPAQUE(Discord_Client);
 MMP_OPAQUE(Discord_ClientResult);
 MMP_OPAQUE(Discord_Activity);
+MMP_OPAQUE(Discord_ActivityAssets);
 MMP_OPAQUE(Discord_ActivityTimestamps);
 MMP_OPAQUE(Discord_AuthorizationArgs);
 MMP_OPAQUE(Discord_AuthorizationCodeVerifier);
@@ -56,6 +57,7 @@ enum { Discord_Client_Status_Ready=3, Discord_ActivityTypes_Listening=2, Discord
  X(void,Discord_Client_Authorize,(Discord_Client *,Discord_AuthorizationArgs *,Discord_Client_AuthorizationCallback,Discord_FreeFn,void *)) \
  X(void,Discord_Client_AbortAuthorize,(Discord_Client *)) \
  X(void,Discord_Client_GetToken,(Discord_Client *,uint64_t,Discord_String,Discord_String,Discord_String,Discord_Client_TokenExchangeCallback,Discord_FreeFn,void *)) \
+ X(void,Discord_Client_RefreshToken,(Discord_Client *,uint64_t,Discord_String,Discord_Client_TokenExchangeCallback,Discord_FreeFn,void *)) \
  X(void,Discord_Client_UpdateToken,(Discord_Client *,Discord_AuthorizationTokenType,Discord_String,Discord_Client_UpdateTokenCallback,Discord_FreeFn,void *)) \
  X(bool,Discord_ClientResult_Successful,(Discord_ClientResult *)) \
  X(Discord_ErrorType,Discord_ClientResult_Type,(Discord_ClientResult *)) \
@@ -74,6 +76,11 @@ enum { Discord_Client_Status_Ready=3, Discord_ActivityTypes_Listening=2, Discord
  X(void,Discord_ActivityTimestamps_SetStart,(Discord_ActivityTimestamps *,uint64_t)) \
  X(void,Discord_ActivityTimestamps_SetEnd,(Discord_ActivityTimestamps *,uint64_t)) \
  X(void,Discord_Activity_SetTimestamps,(Discord_Activity *,Discord_ActivityTimestamps *)) \
+ X(void,Discord_ActivityAssets_Init,(Discord_ActivityAssets *)) \
+ X(void,Discord_ActivityAssets_Drop,(Discord_ActivityAssets *)) \
+ X(void,Discord_ActivityAssets_SetLargeImage,(Discord_ActivityAssets *,Discord_String *)) \
+ X(void,Discord_ActivityAssets_SetLargeText,(Discord_ActivityAssets *,Discord_String *)) \
+ X(void,Discord_Activity_SetAssets,(Discord_Activity *,Discord_ActivityAssets *)) \
  X(void,Discord_Activity_Drop,(Discord_Activity *)) \
  X(void,Discord_Client_UpdateRichPresence,(Discord_Client *,Discord_Activity *,Discord_Client_UpdateRichPresenceCallback,Discord_FreeFn,void *)) \
  X(void,Discord_Client_ClearRichPresence,(Discord_Client *))
@@ -82,3 +89,4 @@ typedef struct {
  MMP_SDK_FUNCTIONS(MMP_DECLARE)
 #undef MMP_DECLARE
 } MMPDiscordAPI;
+

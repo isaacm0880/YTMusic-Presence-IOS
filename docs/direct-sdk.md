@@ -1,4 +1,4 @@
-# 0.4.0 — direct Discord runtime experiment
+# 0.4.1 — direct Discord runtime experiment
 
 Unlike 0.3.0, this build can load the separately installed official iOS SDK
 1.11.25943 at runtime. The repository and CI artifact contain only our code,
@@ -6,7 +6,42 @@ not the proprietary framework or its headers. The ABI table was checked
 against the supplied official device C header. Actual iPhone loading and OAuth
 remain device tests.
 
-## 0.4.0 Live music presence
+## 0.4.1 Remember login and artwork
+
+0.4.0 was verified on iPhone with a real listening activity and progress bar.
+Replace only the tweak dylib; keep the matching official SDK installed.
+Tap **Connect Discord & enable** once (existing 0.4.0 sessions were not saved).
+This initializes the SDK, starts official PKCE authorization, and enables live
+sharing on successful token application. If the host workaround dismisses the
+first authorization, retry manually. The OAuth access and refresh tokens and
+expiry are stored together in an iOS Keychain item, scoped by application ID,
+with after-first-unlock, device-only accessibility. Preferences store consent
+but no token. On later app launches, the SDK initializes and restores the
+saved token without opening login, or refreshes it if near expiry; while
+running it checks for expiry. Failed token restore/refresh requires manual
+reconnect; Keychain failures leave a session-only login and are diagnosed.
+No password, client secret or unofficial Discord token is needed.
+
+Stop sharing persists the disabled state and clears activity; resume uses the
+remembered login. Disconnect disables sharing and deletes the saved Keychain
+entry. Relay remains mutually exclusive. Keep the application ID unchanged.
+If using multiple LiveContainer hosts, their Keychain scopes may differ.
+
+Discord accepts public external image URLs in activity assets. The external
+content ID is treated as a candidate YouTube video ID only if it has eleven
+URL-safe characters. The tweak checks the public i.ytimg.com thumbnail with
+an ephemeral, cookieless HTTPS request and rejects invalid or tiny images;
+only the thumbnail URL is passed to Discord. No local artwork is uploaded.
+The thumbnail may be video art, not square album art, and an image response
+does not prove track identity. Missing or unavailable thumbnails are omitted.
+Artwork appearance, automatic restore, refresh, and Keychain compatibility
+still need phone testing. iOS suspension can interrupt callbacks.
+
+References:
+- https://docs.discord.com/developers/discord-social-sdk/getting-started/using-c%2B%2B
+- https://docs.discord.com/developers/discord-social-sdk/development-guides/setting-rich-presence
+
+## 0.4.0 Live music presence (historical)
 
 0.3.4 phone test confirmed real OAuth callback, authenticated Ready status,
 successful SDK publish callback, and visible Listening to YTMusic fixed test
@@ -83,8 +118,7 @@ unverified on-device compatibility test, not proof of OAuth availability.
   The iOS host must declare the corresponding URL scheme and `discord` query
   scheme. LiveContainer guest declarations do not prove system routing.
 - Tap Authorize Discord only when ready; inspect callback status. No secrets
-  or raw tokens are needed. Manual retries after failed authorization before token exchange are supported. If Ready, publish the fixed
-  test activity, verify from Discord, then clear and disconnect. The fixed test does not share music by itself; live music requires the separate opt-in. No token storage, refresh or automatic reauthorization. Clear is a request, not confirmation. Background pump counts
+  or raw tokens are needed. Manual retries after failed authorization before token exchange are supported. If Ready, verify your live song and thumbnail from Discord, close and reopen the guest, and check automatic login. Stop sharing and confirm no automatic sharing on the next launch. Clear is a request, not confirmation. Background pump counts
   are execution evidence only.
 - If the OAuth callback never returns, stop and report the results. Do not
   extract Discord user tokens or implement an unofficial gateway.
@@ -104,3 +138,4 @@ to recover. No new hook to the Discord mobile app.
 - https://docs.discord.com/developers/discord-social-sdk/development-guides/account-linking-on-mobile
 - https://docs.discord.com/developers/discord-social-sdk/getting-started/using-c%2B%2B
 - https://docs.discord.com/developers/discord-social-sdk/development-guides/setting-rich-presence
+

@@ -7,6 +7,7 @@ BOOL MMPDirectValidID(NSString *value);
 NSString *MMPDirectReport(void);
 BOOL MMPDirectBlocksRelay(void);
 void MMPDirectInitialize(void);
+void MMPDirectAutoStart(void);
 void MMPDirectAuthorize(void);
 void MMPDirectPublishTest(void);
 BOOL MMPDirectLiveEnabled(void);
@@ -17,3 +18,4 @@ void MMPDirectDisconnect(void);
 #ifdef __cplusplus
 }
 #endif
+

@@ -2,9 +2,9 @@
 
 Experimental independent Theos tweak and private VPS playback relay for YouTube Music on iOS, including MaxMusic. **Direct Discord publication is experimental and explicitly opt-in.** It validates the phone-to-relay half of the design without handling Discord passwords, user tokens, or unofficial gateways.
 
-## Direct Discord experiment (0.4.0)
+## Direct Discord experiment (0.4.1)
 
-Phone-only testing now has priority. The CI dylib can load the separately installed official iOS SDK 1.11.25943 at runtime. See [direct SDK experiment](docs/direct-sdk.md). No SDK binary is distributed by this repo; 0.3.4 confirmed direct SDK initialization, OAuth and visible fixed Listening activity on iPhone; 0.4.0 adds opt-in live metadata, awaiting device validation. The existing VPS relay is optional.
+Phone-only testing now has priority. The CI dylib can load the separately installed official iOS SDK 1.11.25943 at runtime. See [direct SDK experiment](docs/direct-sdk.md). No SDK binary is distributed by this repo; 0.3.4 confirmed direct SDK initialization, OAuth and visible fixed Listening activity on iPhone; 0.4.0 confirmed live song and timing on Discord; 0.4.1 adds remembered OAuth login, automatic sharing after setup, refresh, and checked public thumbnail artwork (phone validation pending). The existing VPS relay is optional.
 
 ## Status
 
@@ -77,3 +77,4 @@ python -m unittest discover -s relay -v
 ```
 
 See [feasibility](docs/feasibility.md), [API contract](docs/api.md), and [device test checklist](docs/device-test.md).
+

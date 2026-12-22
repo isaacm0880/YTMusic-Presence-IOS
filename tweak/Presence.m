@@ -163,10 +163,11 @@ static void Tick(void) {
     } else foregroundSamples++;
     // Track anchors even with networking disabled and the preview closed.
     ClockPosition(MPNowPlayingInfoCenter.defaultCenter.nowPlayingInfo ?: @{});
+    MMPDirectAutoStart();
     if (MMPDirectLiveEnabled()) {
         NSMutableDictionary *direct=[Snapshot() mutableCopy];
         NSString *track=TextField(MPNowPlayingInfoCenter.defaultCenter.nowPlayingInfo[MPNowPlayingInfoPropertyExternalContentIdentifier]);
-        if (track.length) direct[@"track"]=track; // Dedup only; never used as a URL or sent.
+        if (track.length) direct[@"track"]=track; // Candidate YouTube video ID for artwork; validated by the direct adapter.
         MMPDirectTick(direct);
     } else MMPDirectTick(nil);
     if (![prefs boolForKey:EnabledKey]) return;
@@ -205,7 +206,7 @@ static NSString *MMPReport(NSDictionary *info) {
         return [[a description] compare:[b description]];
     }];
     NSString *base = [NSString stringWithFormat:
-        @"YTMusic Discord Presence 0.4.0\n"
+        @"YTMusic Discord Presence 0.4.1\n"
          "Mode: %@\n"
          "Sample: %@\n"
          "iOS: %@\n"
@@ -222,7 +223,7 @@ static NSString *MMPReport(NSDictionary *info) {
          "Artwork: %@\n"
          "External content ID: %@\n"
          "Metadata keys: %@\nBackground timer samples: %lu\nForeground timer samples: %lu\nLast background sample: %@\n\n"
-         "Estimated position follows the raw Now Playing anchor and playback rate; buffering and missed events may cause drift. External content ID is not a verified video ID.",
+         "Estimated position follows the raw Now Playing anchor and playback rate; buffering and missed events may cause drift. External content ID is a candidate video ID; a thumbnail check does not prove track identity.",
         [NSUserDefaults.standardUserDefaults boolForKey:EnabledKey] ? relayStatus : (MMPDirectBlocksRelay() ? (MMPDirectLiveEnabled() ? @"Direct Discord live music" : @"Direct Discord test session") : @"Local preview (no track sharing)"), NSDate.date, UIDevice.currentDevice.systemVersion, NSBundle.mainBundle.bundleIdentifier ?: @"Unknown",
         [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"Unknown",
         state, MMPString(info[MPMediaItemPropertyTitle]), MMPString(info[MPMediaItemPropertyArtist]),
@@ -374,26 +375,26 @@ static NSString *MMTime(NSNumber *v) {
 }
 - (void)directMenu {
     UIAlertController *alert=[UIAlertController alertControllerWithTitle:@"Direct Discord experiment"
-        message:@"No VPS required. Enable live music only if you want to share song, artist, album and playback timing on your Discord profile. Sharing is off until explicitly enabled each launch." preferredStyle:UIAlertControllerStyleAlert];
+        message:@"No VPS required. Connect & enable shares song, artist, album, timing and available YouTube thumbnails. Login is saved in Keychain; sharing resumes automatically until stopped or disconnected." preferredStyle:UIAlertControllerStyleAlert];
     __weak MMPPreviewController *weakSelf=self;
     [alert addAction:[UIAlertAction actionWithTitle:@"Set application ID" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
         (void)a; [weakSelf directConfigure];
     }]];
     [alert addAction:[UIAlertAction actionWithTitle:@"Initialize Discord SDK" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){ (void)a; MMPDirectInitialize(); [weakSelf refresh]; }]];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Authorize Discord" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){
+    [alert addAction:[UIAlertAction actionWithTitle:@"Connect Discord & enable" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){
         (void)a;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(0.4*NSEC_PER_SEC)),dispatch_get_main_queue(),^{ MMPDirectAuthorize(); [weakSelf refresh]; });
     }]];
     [alert addAction:[UIAlertAction actionWithTitle:@"Publish fixed test activity" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){ (void)a; MMPDirectPublishTest(); [weakSelf refresh]; }]];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Enable live music presence" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){ (void)a; MMPDirectEnableLive(); [weakSelf refresh]; }]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Resume live music sharing" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){ (void)a; MMPDirectEnableLive(); [weakSelf refresh]; }]];
     [alert addAction:[UIAlertAction actionWithTitle:@"Stop sharing / clear activity" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){ (void)a; MMPDirectClear(); [weakSelf refresh]; }]];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Disconnect" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a){ (void)a; MMPDirectDisconnect(); [weakSelf refresh]; }]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Disconnect / forget login" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a){ (void)a; MMPDirectDisconnect(); [weakSelf refresh]; }]];
     [alert addAction:[UIAlertAction actionWithTitle:@"Close" style:UIAlertActionStyleCancel handler:nil]];
     [self presentViewController:alert animated:YES completion:nil];
 }
 - (void)directConfigure {
     UIAlertController *alert=[UIAlertController alertControllerWithTitle:@"Discord application ID"
-        message:@"Public numeric ID only. Never enter a client secret, password or user token. Changes require relaunch for an initialized SDK." preferredStyle:UIAlertControllerStyleAlert];
+        message:@"Public numeric ID only. Never enter a client secret, password or user token. Disconnect first to change ID; relaunch if SDK was initialized." preferredStyle:UIAlertControllerStyleAlert];
     [alert addTextFieldWithConfigurationHandler:^(UITextField *f){
         f.placeholder=@"Application ID"; f.keyboardType=UIKeyboardTypeNumberPad;
         f.text=[NSUserDefaults.standardUserDefaults stringForKey:@"MMP3DiscordApplicationID"];
@@ -402,7 +403,13 @@ static NSString *MMTime(NSNumber *v) {
     [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
     [alert addAction:[UIAlertAction actionWithTitle:@"Save" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){
         (void)a; NSString *v=weakAlert.textFields.firstObject.text;
-        if (MMPDirectValidID(v)) [NSUserDefaults.standardUserDefaults setObject:v forKey:@"MMP3DiscordApplicationID"];
+        if (MMPDirectValidID(v)) {
+            if (![v isEqualToString:[NSUserDefaults.standardUserDefaults stringForKey:@"MMP3DiscordApplicationID"]]) {
+                if (MMPDirectBlocksRelay()) { [weakSelf refresh]; return; }
+                MMPDirectDisconnect();
+            }
+            [NSUserDefaults.standardUserDefaults setObject:v forKey:@"MMP3DiscordApplicationID"];
+        }
         else {
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(0.4*NSEC_PER_SEC)),dispatch_get_main_queue(),^{
                 UIAlertController *e=[UIAlertController alertControllerWithTitle:@"Invalid application ID" message:@"Enter a nonzero numeric Discord application ID." preferredStyle:UIAlertControllerStyleAlert];
@@ -424,11 +431,11 @@ static void MMPStage(NSString *stage) {
         if (!MMPStages) MMPStages = [NSMutableArray new];
         if ([MMPStages containsObject:stage]) return;
         [MMPStages addObject:stage];
-        NSLog(@"[YTMusicPresence 0.4.0] %@", stage);
+        NSLog(@"[YTMusicPresence 0.4.1] %@", stage);
         NSURL *docs = [[NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask] firstObject];
         if (!docs) return;
         NSURL *path = [docs URLByAppendingPathComponent:@"YTMusicPresence-launch.txt"];
-        NSString *report = [NSString stringWithFormat:@"YTMusicPresence 0.4.0\n%@\n%@\n", NSDate.date, [MMPStages componentsJoinedByString:@"\n"]];
+        NSString *report = [NSString stringWithFormat:@"YTMusicPresence 0.4.1\n%@\n%@\n", NSDate.date, [MMPStages componentsJoinedByString:@"\n"]];
         [report writeToURL:path atomically:YES encoding:NSUTF8StringEncoding error:NULL];
     }
 }
@@ -616,7 +623,7 @@ static BOOL MMPInstallMenuHook(void) {
 
 static MMPDebugLauncher *launcher;
 __attribute__((constructor)) static void MMPStart(void) {
-    NSLog(@"[YTMusicPresence 0.4.0] Dylib constructor ran");
+    NSLog(@"[YTMusicPresence 0.4.1] Dylib constructor ran");
     dispatch_async(dispatch_get_main_queue(), ^{
         [NSUserDefaults.standardUserDefaults registerDefaults:@{HidePausedKey:@YES}];
         launcher = [MMPDebugLauncher new];
@@ -629,3 +636,4 @@ __attribute__((constructor)) static void MMPStart(void) {
             object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) { [launcher attach]; if (MMPTarget()) Tick(); }];
     });
 }
+
