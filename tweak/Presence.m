@@ -3,6 +3,8 @@
 #import <MediaPlayer/MediaPlayer.h>
 #import <math.h>
 #import <Security/Security.h>
+#import <mach/mach_time.h>
+#import "PlaybackClock.h"
 
 // Optional relay transport; local-only by default. No Discord SDK publishing.
 static NSString * const EndpointKey = @"MMP2RelayEndpoint";
@@ -89,6 +91,28 @@ static NSNumber *Timing(id value, double max) {
     return isfinite(n) && n >= 0 && n <= max ? @(n) : nil;
 }
 
+// Single shared clock for preview and relay; all access is on the main queue.
+static MMPClock playbackClock;
+static NSString *clockTrack;
+static double ClockNow(void) {
+    static mach_timebase_info_data_t base;
+    if (!base.denom) mach_timebase_info(&base);
+    return (double)mach_continuous_time() * ((double)base.numer / base.denom) / 1e9;
+}
+static NSNumber *ClockPosition(NSDictionary *info) {
+    NSString *title=TextField(info[MPMediaItemPropertyTitle]);
+    NSString *identifier=TextField(info[MPNowPlayingInfoPropertyExternalContentIdentifier]);
+    NSString *track=identifier.length ? identifier : [NSString stringWithFormat:@"%@|%@",title,TextField(info[MPMediaItemPropertyArtist])];
+    NSNumber *raw=Timing(info[MPNowPlayingInfoPropertyElapsedPlaybackTime],86400);
+    NSNumber *rate=Timing(info[MPNowPlayingInfoPropertyPlaybackRate],4);
+    NSNumber *duration=Timing(info[MPMediaItemPropertyPlaybackDuration],86400);
+    if (!title.length || !raw || !rate) { MMPClockReset(&playbackClock); clockTrack=nil; return nil; }
+    BOOL changed=![clockTrack isEqualToString:track];
+    clockTrack=[track copy];
+    double p=MMPClockUpdate(&playbackClock,changed,raw.doubleValue,rate.doubleValue,ClockNow(),duration.doubleValue);
+    return isfinite(p)?@(p):nil;
+}
+
 static NSDictionary *Snapshot(void) {
     NSDictionary *info = MPNowPlayingInfoCenter.defaultCenter.nowPlayingInfo;
     NSString *title = TextField(info[MPMediaItemPropertyTitle]);
@@ -98,7 +122,7 @@ static NSDictionary *Snapshot(void) {
     NSMutableDictionary *body = [@{@"state": rate.doubleValue > 0 ? @"playing" : @"paused", @"title": title,
         @"artist": TextField(info[MPMediaItemPropertyArtist]),
         @"album": TextField(info[MPMediaItemPropertyAlbumTitle]), @"rate": rate} mutableCopy];
-    NSNumber *position = Timing(info[MPNowPlayingInfoPropertyElapsedPlaybackTime], 86400);
+    NSNumber *position = ClockPosition(info);
     NSNumber *duration = Timing(info[MPMediaItemPropertyPlaybackDuration], 86400);
     if (duration.doubleValue > 0) body[@"duration"] = duration;
     if (position && (!body[@"duration"] || position.doubleValue <= duration.doubleValue)) body[@"position"] = position;
@@ -135,6 +159,8 @@ static void Tick(void) {
         backgroundSamples++;
         lastBackgroundSample = NSDate.date;
     } else foregroundSamples++;
+    // Track anchors even with networking disabled and the preview closed.
+    ClockPosition(MPNowPlayingInfoCenter.defaultCenter.nowPlayingInfo ?: @{});
     if (![prefs boolForKey:EnabledKey]) return;
     NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
     if (inFlight || (lastRelayAttempt > 0 && now - lastRelayAttempt < 15)) return;
@@ -171,7 +197,7 @@ static NSString *MMPReport(NSDictionary *info) {
         return [[a description] compare:[b description]];
     }];
     return [NSString stringWithFormat:
-        @"YTMusic Discord Presence 0.2.0\n"
+        @"YTMusic Discord Presence 0.2.1\n"
          "Mode: %@\n"
          "Sample: %@\n"
          "iOS: %@\n"
@@ -181,17 +207,18 @@ static NSString *MMPReport(NSDictionary *info) {
          "Title: %@\n"
          "Artist: %@\n"
          "Album: %@\n"
+         "Position (estimated seconds): %@\n"
          "Position (raw seconds): %@\n"
          "Duration (seconds): %@\n"
          "Playback rate: %@\n"
          "Artwork: %@\n"
          "External content ID: %@\n"
          "Metadata keys: %@\nBackground timer samples: %lu\nForeground timer samples: %lu\nLast background sample: %@\n\n"
-         "Position is the raw Now Playing value, not an extrapolated clock. External content ID is not a verified video ID.",
+         "Estimated position follows the raw Now Playing anchor and playback rate; buffering and missed events may cause drift. External content ID is not a verified video ID.",
         [NSUserDefaults.standardUserDefaults boolForKey:EnabledKey] ? relayStatus : @"Local preview (no network)", NSDate.date, UIDevice.currentDevice.systemVersion, NSBundle.mainBundle.bundleIdentifier ?: @"Unknown",
         [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"Unknown",
         state, MMPString(info[MPMediaItemPropertyTitle]), MMPString(info[MPMediaItemPropertyArtist]),
-        MMPString(info[MPMediaItemPropertyAlbumTitle]), MMPNumber(info[MPNowPlayingInfoPropertyElapsedPlaybackTime]),
+        MMPString(info[MPMediaItemPropertyAlbumTitle]), MMPNumber(ClockPosition(info)), MMPNumber(info[MPNowPlayingInfoPropertyElapsedPlaybackTime]),
         MMPNumber(info[MPMediaItemPropertyPlaybackDuration]), MMPNumber(rate), art,
         MMPString(info[MPNowPlayingInfoPropertyExternalContentIdentifier]), [keys componentsJoinedByString:@", "], (unsigned long)backgroundSamples, (unsigned long)foregroundSamples, lastBackgroundSample ?: @"none"];
 }
@@ -281,9 +308,9 @@ static NSString *MMTime(NSNumber *v) {
     self.titleLabel.text = MMPString(info[MPMediaItemPropertyTitle]);
     NSString *artist = TextField(info[MPMediaItemPropertyArtist]), *album = TextField(info[MPMediaItemPropertyAlbumTitle]);
     self.artistLabel.text = album.length ? [NSString stringWithFormat:@"%@ · %@", artist, album] : artist;
-    NSNumber *position = Timing(info[MPNowPlayingInfoPropertyElapsedPlaybackTime],86400), *duration = Timing(info[MPMediaItemPropertyPlaybackDuration],86400);
+    NSNumber *position = ClockPosition(info), *duration = Timing(info[MPMediaItemPropertyPlaybackDuration],86400);
     self.progress.progress = duration.doubleValue > 0 ? MIN(1, position.doubleValue/duration.doubleValue) : 0;
-    self.progressLabel.text = [NSString stringWithFormat:@"%@ / %@ · raw playback time", MMTime(position), MMTime(duration)];
+    self.progressLabel.text = [NSString stringWithFormat:@"%@ / %@ · estimated playback time", MMTime(position), MMTime(duration)];
     NSString *identity = [NSString stringWithFormat:@"%@|%@|%@", MMPString(info[MPNowPlayingInfoPropertyExternalContentIdentifier]), self.titleLabel.text, artist];
     MPMediaItemArtwork *artwork = info[MPMediaItemPropertyArtwork];
     if (![identity isEqual:self.artIdentifier] || (!self.art.image && [artwork isKindOfClass:MPMediaItemArtwork.class])) {
@@ -341,11 +368,11 @@ static void MMPStage(NSString *stage) {
         if (!MMPStages) MMPStages = [NSMutableArray new];
         if ([MMPStages containsObject:stage]) return;
         [MMPStages addObject:stage];
-        NSLog(@"[YTMusicPresence 0.2.0] %@", stage);
+        NSLog(@"[YTMusicPresence 0.2.1] %@", stage);
         NSURL *docs = [[NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask] firstObject];
         if (!docs) return;
         NSURL *path = [docs URLByAppendingPathComponent:@"YTMusicPresence-launch.txt"];
-        NSString *report = [NSString stringWithFormat:@"YTMusicPresence 0.2.0\n%@\n%@\n", NSDate.date, [MMPStages componentsJoinedByString:@"\n"]];
+        NSString *report = [NSString stringWithFormat:@"YTMusicPresence 0.2.1\n%@\n%@\n", NSDate.date, [MMPStages componentsJoinedByString:@"\n"]];
         [report writeToURL:path atomically:YES encoding:NSUTF8StringEncoding error:NULL];
     }
 }
@@ -438,16 +465,16 @@ static BOOL MMPTarget(void) {
 
 static MMPDebugLauncher *launcher;
 __attribute__((constructor)) static void MMPStart(void) {
-    NSLog(@"[YTMusicPresence 0.2.0] Dylib constructor ran");
+    NSLog(@"[YTMusicPresence 0.2.1] Dylib constructor ran");
     dispatch_async(dispatch_get_main_queue(), ^{
         [NSUserDefaults.standardUserDefaults registerDefaults:@{HidePausedKey:@YES}];
         launcher = [MMPDebugLauncher new];
         [launcher attach];
-        launcher.timer = [NSTimer scheduledTimerWithTimeInterval:5 repeats:YES block:^(NSTimer *timer) {
+        launcher.timer = [NSTimer scheduledTimerWithTimeInterval:1 repeats:YES block:^(NSTimer *timer) {
             [launcher attach];
             if (MMPTarget()) Tick();
         }];
         [[NSNotificationCenter defaultCenter] addObserverForName:UIApplicationDidBecomeActiveNotification
-            object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) { [launcher attach]; }];
+            object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) { [launcher attach]; if (MMPTarget()) Tick(); }];
     });
 }
