@@ -206,7 +206,7 @@ static NSString *MMPReport(NSDictionary *info) {
         return [[a description] compare:[b description]];
     }];
     NSString *base = [NSString stringWithFormat:
-        @"YTMusic Discord Presence 0.4.1\n"
+        @"YTMusic Discord Presence 0.4.2\n"
          "Mode: %@\n"
          "Sample: %@\n"
          "iOS: %@\n"
@@ -431,11 +431,11 @@ static void MMPStage(NSString *stage) {
         if (!MMPStages) MMPStages = [NSMutableArray new];
         if ([MMPStages containsObject:stage]) return;
         [MMPStages addObject:stage];
-        NSLog(@"[YTMusicPresence 0.4.1] %@", stage);
+        NSLog(@"[YTMusicPresence 0.4.2] %@", stage);
         NSURL *docs = [[NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask] firstObject];
         if (!docs) return;
         NSURL *path = [docs URLByAppendingPathComponent:@"YTMusicPresence-launch.txt"];
-        NSString *report = [NSString stringWithFormat:@"YTMusicPresence 0.4.1\n%@\n%@\n", NSDate.date, [MMPStages componentsJoinedByString:@"\n"]];
+        NSString *report = [NSString stringWithFormat:@"YTMusicPresence 0.4.2\n%@\n%@\n", NSDate.date, [MMPStages componentsJoinedByString:@"\n"]];
         [report writeToURL:path atomically:YES encoding:NSUTF8StringEncoding error:NULL];
     }
 }
@@ -623,7 +623,7 @@ static BOOL MMPInstallMenuHook(void) {
 
 static MMPDebugLauncher *launcher;
 __attribute__((constructor)) static void MMPStart(void) {
-    NSLog(@"[YTMusicPresence 0.4.1] Dylib constructor ran");
+    NSLog(@"[YTMusicPresence 0.4.2] Dylib constructor ran");
     dispatch_async(dispatch_get_main_queue(), ^{
         [NSUserDefaults.standardUserDefaults registerDefaults:@{HidePausedKey:@YES}];
         launcher = [MMPDebugLauncher new];
@@ -636,4 +636,5 @@ __attribute__((constructor)) static void MMPStart(void) {
             object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) { [launcher attach]; if (MMPTarget()) Tick(); }];
     });
 }
+
 

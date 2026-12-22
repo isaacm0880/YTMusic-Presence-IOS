@@ -1,10 +1,41 @@
-# 0.4.1 — direct Discord runtime experiment
+# 0.4.2 — direct Discord runtime experiment
 
 Unlike 0.3.0, this build can load the separately installed official iOS SDK
 1.11.25943 at runtime. The repository and CI artifact contain only our code,
 not the proprietary framework or its headers. The ABI table was checked
 against the supplied official device C header. Actual iPhone loading and OAuth
 remain device tests.
+
+## 0.4.2 Deferred SDK loading in LiveContainer
+
+The startup error mentioning `@rpath/libswiftCoreMedia.dylib` comes from
+LiveContainer loading the SDK as an independent tweak before the adapter has
+prepared Apple's Swift runtime. Current upstream TweakLoader skips files
+ending in `.disabled`; its signer still handles disabled dylib files.
+The adapter now searches for the exact sibling dependency
+`discord_partner_sdk.dylib.disabled` first, after preparing the Swift runtime.
+The original filename remains supported for other installs.
+
+1. Replace only `YTMusicPresence.dylib` with the new build.
+2. In the selected guest's tweak folder, turn OFF the switch beside
+   `discord_partner_sdk.dylib` (LiveContainer renames it with a
+   `.disabled` suffix). Leave the presence dylib ON. Do not delete the SDK.
+3. Re-sign the tweak folder if necessary, and relaunch the guest completely.
+4. With the saved login enabled, the adapter loads the SDK when needed.
+   Verify no startup alert and `Loader: All required symbols resolved`
+   in diagnostics, along with the authenticated status.
+
+This switch disables **LiveContainer's independent injection**, not the
+presence adapter's use of its explicitly chosen dependency. Use Stop sharing
+or Disconnect in Presence to disable presence itself. No vendor binaries,
+Swift runtimes, or LiveContainer files are patched. No global errors are
+suppressed. If the installed LiveContainer version does not sign disabled
+dylibs, sign while enabled and then switch it off; version-specific behavior
+and the actual startup fix need phone verification.
+
+Upstream:
+- https://github.com/LiveContainer/LiveContainer/blob/main/TweakLoader/TweakLoader.m
+- https://github.com/LiveContainer/LiveContainer/blob/main/LiveContainerSwiftUI/Utilities/LCUtilsExtensions.swift
 
 ## 0.4.1 Remember login and artwork
 
@@ -106,18 +137,19 @@ unverified on-device compatibility test, not proof of OAuth availability.
   `discord_partner_sdk` to Files and rename the copy `discord_partner_sdk.dylib`.
   Import it and the new `YTMusicPresence.dylib` in the same dedicated
   LiveContainer tweak folder assigned to the guest. Remove older Presence
-  builds first. LiveContainer must sign/load the official SDK binary; this
-  packaging approach is experimental and not yet proven. If this crashes at
-  launch, disable/remove the SDK dylib and run the presence dylib alone.
+  builds first. LiveContainer must sign the official SDK binary. Turn off
+  only the SDK toggle to defer its load to the presence adapter (see 0.4.2).
+  If this crashes at launch, remove the SDK and run the presence dylib alone.
 - With VPS relay disabled, open Account > Discord Presence > Direct Discord,
-  set your public application ID and tap Initialize Discord SDK. Copy the
-  report. Expect SDK version 1.11.25943 and initialization completed.
+  set your public application ID and tap Connect Discord & enable. Copy the
+  report if initialization or authorization fails. Expect SDK version
+  1.11.25943.
 - An initialized SDK does not mean authentication works. Confirm Discord
   allows the intended non-game integration, enable OAuth2 Public Client and
   register `discord-APP_ID:/authorize/callback` in your own application.
   The iOS host must declare the corresponding URL scheme and `discord` query
   scheme. LiveContainer guest declarations do not prove system routing.
-- Tap Authorize Discord only when ready; inspect callback status. No secrets
+- Inspect callback status after Connect Discord & enable. No secrets
   or raw tokens are needed. Manual retries after failed authorization before token exchange are supported. If Ready, verify your live song and thumbnail from Discord, close and reopen the guest, and check automatic login. Stop sharing and confirm no automatic sharing on the next launch. Clear is a request, not confirmation. Background pump counts
   are execution evidence only.
 - If the OAuth callback never returns, stop and report the results. Do not
@@ -138,4 +170,5 @@ to recover. No new hook to the Discord mobile app.
 - https://docs.discord.com/developers/discord-social-sdk/development-guides/account-linking-on-mobile
 - https://docs.discord.com/developers/discord-social-sdk/getting-started/using-c%2B%2B
 - https://docs.discord.com/developers/discord-social-sdk/development-guides/setting-rich-presence
+
 

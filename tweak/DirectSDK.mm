@@ -138,7 +138,7 @@ static void StartLive(void) {
 
 static bool IsSDKName(NSString *path) {
     NSString *name=path.lastPathComponent;
-    return [name isEqualToString:@"discord_partner_sdk.dylib"] || [name isEqualToString:@"discord_partner_sdk"];
+    return [name isEqualToString:@"discord_partner_sdk.dylib"] || [name isEqualToString:@"discord_partner_sdk.dylib.disabled"] || [name isEqualToString:@"discord_partner_sdk"];
 }
 // The vendor SDK depends on @rpath/libswiftCoreMedia.dylib. Guest apps
 // may omit the system Swift runpath. Load Apple's existing runtime from
@@ -172,6 +172,11 @@ static void *OpenSDK(void) {
     if (dladdr((const void *)&MMPDirectInitialize,&location) && location.dli_fname) {
         NSString *parent=[[NSString stringWithUTF8String:location.dli_fname] stringByDeletingLastPathComponent];
         if (parent.length) {
+            // LiveContainer skips .disabled entries in TweakLoader but still
+            // signs disabled dylib files. Use this explicitly opted-in SDK
+            // dependency only here, after loading the system Swift runtime.
+            // Do not rename, patch, sign, or otherwise change the SDK file.
+            [paths addObject:[parent stringByAppendingPathComponent:@"discord_partner_sdk.dylib.disabled"]];
             [paths addObject:[parent stringByAppendingPathComponent:@"discord_partner_sdk.dylib"]];
             [paths addObject:[parent stringByAppendingPathComponent:@"discord_partner_sdk.framework/discord_partner_sdk"]];
         }
@@ -184,11 +189,11 @@ static void *OpenSDK(void) {
         found=YES;
         dlerror();
         void *h=dlopen(p.fileSystemRepresentation,RTLD_NOW|RTLD_LOCAL);
-        if (h) { loaderStatus=@"SDK image loaded"; return h; }
+        if (h) { loaderStatus=[p hasSuffix:@".dylib.disabled"] ? @"Deferred SDK loaded after Swift runtime" : @"SDK image loaded (legacy layout)"; return h; }
         const char *err=dlerror();
         loaderStatus=err ? [NSString stringWithUTF8String:err] : @"dlopen failed";
     }
-    if (!found) loaderStatus=@"SDK not found; import separately beside presence tweak";
+    if (!found) loaderStatus=@"SDK missing; import beside presence tweak, then disable SDK auto-injection";
     return NULL;
 }
 static BOOL BindSDK(void) {
@@ -203,7 +208,7 @@ static BOOL BindSDK(void) {
     sdkVersion=[NSString stringWithFormat:@"%d.%d.%d",major,minor,patch];
     if (major!=1 || minor!=11 || patch!=25943) { loaderStatus=@"Unsupported SDK version; expected 1.11.25943"; dlclose(h); return NO; }
     api=candidate; sdkHandle=h;
-    loaderStatus=@"All required symbols resolved";
+    loaderStatus=[NSString stringWithFormat:@"All required symbols resolved · %@",loaderStatus];
     return YES;
 }
 static void DropVerifier(void) {
@@ -551,4 +556,5 @@ void MMPDirectDisconnect(void) {
     api.Discord_Client_Disconnect(&client);
     operation=@"Disconnected; login forgotten";
 }
+
 
