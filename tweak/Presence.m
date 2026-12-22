@@ -4,6 +4,7 @@
 #import <math.h>
 #import <Security/Security.h>
 #import <mach/mach_time.h>
+#import <objc/runtime.h>
 #import "PlaybackClock.h"
 
 // Optional relay transport; local-only by default. No Discord SDK publishing.
@@ -197,7 +198,7 @@ static NSString *MMPReport(NSDictionary *info) {
         return [[a description] compare:[b description]];
     }];
     return [NSString stringWithFormat:
-        @"YTMusic Discord Presence 0.2.1\n"
+        @"YTMusic Discord Presence 0.2.2\n"
          "Mode: %@\n"
          "Sample: %@\n"
          "iOS: %@\n"
@@ -368,11 +369,11 @@ static void MMPStage(NSString *stage) {
         if (!MMPStages) MMPStages = [NSMutableArray new];
         if ([MMPStages containsObject:stage]) return;
         [MMPStages addObject:stage];
-        NSLog(@"[YTMusicPresence 0.2.1] %@", stage);
+        NSLog(@"[YTMusicPresence 0.2.2] %@", stage);
         NSURL *docs = [[NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask] firstObject];
         if (!docs) return;
         NSURL *path = [docs URLByAppendingPathComponent:@"YTMusicPresence-launch.txt"];
-        NSString *report = [NSString stringWithFormat:@"YTMusicPresence 0.2.1\n%@\n%@\n", NSDate.date, [MMPStages componentsJoinedByString:@"\n"]];
+        NSString *report = [NSString stringWithFormat:@"YTMusicPresence 0.2.2\n%@\n%@\n", NSDate.date, [MMPStages componentsJoinedByString:@"\n"]];
         [report writeToURL:path atomically:YES encoding:NSUTF8StringEncoding error:NULL];
     }
 }
@@ -404,6 +405,89 @@ static BOOL MMPTarget(void) {
     return [bundle containsString:@"youtubemusic"] || NSClassFromString(@"YTMAvatarAccountView") != Nil || NSClassFromString(@"YTPlayerViewController") != Nil;
 }
 
+// Account-menu selector observed in MaxMusic/YTMusicUltimate Settings.x.
+// Native runtime interception avoids a new Theos/ElleKit linkage dependency.
+@interface NSObject (MMPAccountEntry)
+- (instancetype)initWithTitle:(id)title identifier:(id)identifier icon:(id)icon actionBlock:(void (^)(BOOL))action;
+@end
+@interface UIView (MMPAccountAncestor)
+- (UIViewController *)_viewControllerForAncestor;
+@end
+static BOOL menuHookInstalled = NO;
+static char menuEntryMarker;
+typedef void (*MMPMenuSetter)(id,SEL,id,id);
+static MMPMenuSetter originalMenuSetter;
+
+static void MMPOpenSettings(UIViewController *top) {
+    if (!top) top = MMPTop(MMPWindow());
+    while (top.presentedViewController && !top.presentedViewController.isBeingDismissed)
+        top = top.presentedViewController;
+    if (!top || !top.viewIfLoaded.window || [top isKindOfClass:UIAlertController.class] ||
+        ([top isKindOfClass:UINavigationController.class] &&
+         [((UINavigationController *)top).topViewController isKindOfClass:MMPPreviewController.class])) return;
+    MMPPreviewController *preview = [MMPPreviewController new];
+    UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:preview];
+    nav.modalPresentationStyle = UIModalPresentationFullScreen;
+    [top presentViewController:nav animated:YES completion:nil];
+}
+
+static void MMPAccountMenu(id self, SEL cmd, id upper, id lower) {
+    if (![NSThread isMainThread] || ![lower isKindOfClass:NSArray.class]) {
+        originalMenuSetter(self,cmd,upper,lower); return;
+    }
+    NSArray *buttons = lower;
+    for (id item in buttons) {
+        if (objc_getAssociatedObject(item,&menuEntryMarker)) {
+            originalMenuSetter(self,cmd,upper,lower); return;
+        }
+    }
+    id button = nil;
+    @try {
+        Class buttonClass=NSClassFromString(@"YTMAccountButton");
+        __weak UIView *owner = self;
+        UIImage *icon = [UIImage systemImageNamed:@"music.note.list"];
+        button = [[buttonClass alloc] initWithTitle:@"Discord Presence" identifier:@"uk.sac.ytmusicpresence.menu"
+            icon:icon actionBlock:^(BOOL finished) {
+                UIView *view = owner;
+                UIViewController *vc = [view respondsToSelector:@selector(_viewControllerForAncestor)] ? [view _viewControllerForAncestor] : nil;
+                MMPOpenSettings(vc);
+            }];
+        if (button) objc_setAssociatedObject(button,&menuEntryMarker,@YES,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    } @catch (NSException *exception) {
+        MMPStage(@"Native account entry creation failed");
+    }
+    if (button) {
+        MMPStage(@"Native account entry added");
+        originalMenuSetter(self,cmd,upper,[buttons arrayByAddingObject:button]);
+    } else {
+        originalMenuSetter(self,cmd,upper,lower);
+    }
+}
+static BOOL MMPInstallMenuHook(void) {
+    if (menuHookInstalled) return YES;
+    Class viewClass = NSClassFromString(@"YTMAvatarAccountView");
+    Class buttonClass = NSClassFromString(@"YTMAccountButton");
+    SEL setter = @selector(setAccountMenuUpperButtons:lowerButtons:);
+    SEL initializer = @selector(initWithTitle:identifier:icon:actionBlock:);
+    if (!viewClass || !buttonClass || ![buttonClass instancesRespondToSelector:initializer]) return NO;
+    Method method = class_getInstanceMethod(viewClass,setter);
+    if (!method || method_getNumberOfArguments(method)!=4) return NO;
+    char returnType[8]={0}; method_getReturnType(method,returnType,sizeof(returnType));
+    if (returnType[0]!='v') return NO;
+    for (unsigned int i=2;i<4;i++) {
+        char argumentType[8]={0}; method_getArgumentType(method,i,argumentType,sizeof(argumentType));
+        if (argumentType[0]!='@') return NO;
+    }
+    originalMenuSetter = (MMPMenuSetter)method_getImplementation(method);
+    if (!originalMenuSetter) return NO;
+    // Add a local override for inherited methods; otherwise replace only this class's implementation.
+    if (!class_addMethod(viewClass,setter,(IMP)MMPAccountMenu,method_getTypeEncoding(method)))
+        method_setImplementation(method,(IMP)MMPAccountMenu);
+    menuHookInstalled = YES;
+    MMPStage(@"Native account menu hook installed");
+    return YES;
+}
+
 @interface MMPDebugLauncher : NSObject
 @property(nonatomic,strong) UIButton *button;
 @property(nonatomic,weak) UIWindow *window;
@@ -416,6 +500,18 @@ static BOOL MMPTarget(void) {
 - (void)attach {
     if (!MMPTarget()) return;
     MMPStage(@"YouTube Music identity detected");
+    if (MMPInstallMenuHook()) {
+        [NSLayoutConstraint deactivateConstraints:self.constraints ?: @[]];
+        [self.button removeFromSuperview];
+        self.constraints = nil;
+        self.window = nil;
+        return;
+    }
+    // Do not show the overlay unless the native menu API remains unavailable.
+    static NSTimeInterval firstAttempt = 0;
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    if (!firstAttempt) firstAttempt = now;
+    if (now-firstAttempt < 15) return;
     UIWindow *window = MMPWindow();
     if (!window) { MMPStage(@"Waiting for usable window"); return; }
     MMPStage(@"Usable window found");
@@ -447,7 +543,7 @@ static BOOL MMPTarget(void) {
     ];
     [NSLayoutConstraint activateConstraints:self.constraints];
     [window bringSubviewToFront:self.button];
-    MMPStage(@"Debug button attached");
+    MMPStage(@"Account API unavailable; fallback button attached");
 }
 - (void)open {
     UIViewController *top = self.window.rootViewController;
@@ -465,7 +561,7 @@ static BOOL MMPTarget(void) {
 
 static MMPDebugLauncher *launcher;
 __attribute__((constructor)) static void MMPStart(void) {
-    NSLog(@"[YTMusicPresence 0.2.1] Dylib constructor ran");
+    NSLog(@"[YTMusicPresence 0.2.2] Dylib constructor ran");
     dispatch_async(dispatch_get_main_queue(), ^{
         [NSUserDefaults.standardUserDefaults registerDefaults:@{HidePausedKey:@YES}];
         launcher = [MMPDebugLauncher new];
