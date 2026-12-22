@@ -1,10 +1,23 @@
-# 0.3.1 — direct Discord runtime experiment
+# 0.3.2 — direct Discord runtime experiment
 
 Unlike 0.3.0, this build can load the separately installed official iOS SDK
 1.11.25943 at runtime. The repository and CI artifact contain only our code,
 not the proprietary framework or its headers. The ABI table was checked
 against the supplied official device C header. Actual iPhone loading and OAuth
 remain device tests.
+
+## 0.3.2 Swift dependency experiment
+
+On 0.3.1 the device found the SDK binary but dyld failed to resolve
+`@rpath/libswiftCoreMedia.dylib`. The adapter now embeds `/usr/lib/swift`
+as a runpath and tries to load Apple's existing CoreMedia Swift runtime by
+absolute path immediately before the explicit SDK load. The diagnostic report
+includes the result. No changes to the vendor binary or user-supplied SDK,
+and no system library redistribution. LiveContainer's automatic initial SDK
+load can still report an error before the manual retry; dismiss it if the
+music app remains usable, then initialize from settings. If it still fails,
+copy both Loader and Swift CoreMedia runtime diagnostics. This is an
+unverified on-device compatibility test, not proof of OAuth availability.
 
 ## Phone test
 

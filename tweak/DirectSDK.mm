@@ -10,6 +10,7 @@ static NSString * const IDKey = @"MMP3DiscordApplicationID";
 static NSString *status = @"Not initialized";
 static NSString *sdkVersion = @"Not loaded";
 static NSString *loaderStatus = @"Press Initialize to load SDK";
+static NSString *swiftRuntimeStatus = @"Not checked";
 static NSString *operation = @"None";
 static NSUInteger foregroundPumps, backgroundPumps;
 static NSDate *lastBackgroundPump;
@@ -39,13 +40,13 @@ NSString *MMPDirectReport(void) {
     NSString *scheme=valid ? [@"discord-" stringByAppendingString:idValue] : @"";
     return [NSString stringWithFormat:
         @"\n--- Direct Discord (experimental) ---\nSDK build: %@\nApplication ID: %@\n"
-        "SDK version: %@\nLoader: %@\nOAuth callback scheme: %@\nGuest plist declares callback: %@\n"
+        "SDK version: %@\nLoader: %@\nSwift CoreMedia runtime: %@\nOAuth callback scheme: %@\nGuest plist declares callback: %@\n"
         "Discord query scheme declared: %@\n"
         "SDK status: %@\nLast SDK operation: %@\n"
         "SDK foreground pumps: %lu\nSDK background pumps: %lu\nLast background pump: %@\n"
         "Plist declaration does not prove iOS/LiveContainer routes callbacks. No auth codes or tokens logged.\n",
         @"Runtime SDK adapter (1.11.25943)",
-        valid ? idValue : @"Not configured", sdkVersion, loaderStatus, valid ? scheme : @"Not configured",
+        valid ? idValue : @"Not configured", sdkVersion, loaderStatus, swiftRuntimeStatus, valid ? scheme : @"Not configured",
         valid ? (SchemeDeclared(scheme) ? @"Yes" : @"No") : @"Unknown",
         [[NSBundle.mainBundle objectForInfoDictionaryKey:@"LSApplicationQueriesSchemes"] isKindOfClass:NSArray.class] &&
         [[NSBundle.mainBundle objectForInfoDictionaryKey:@"LSApplicationQueriesSchemes"] containsObject:@"discord"] ? @"Yes" : @"No",
@@ -66,7 +67,24 @@ static bool IsSDKName(NSString *path) {
     NSString *name=path.lastPathComponent;
     return [name isEqualToString:@"discord_partner_sdk.dylib"] || [name isEqualToString:@"discord_partner_sdk"];
 }
+// The vendor SDK depends on @rpath/libswiftCoreMedia.dylib. Guest apps
+// may omit the system Swift runpath. Load Apple's existing runtime from
+// its absolute system location before trying the SDK. Keep the handle alive.
+// No third-party runtime is downloaded, copied, or patched.
+static void *swiftCoreMediaHandle;
+static void PrepareSwiftRuntime(void) {
+    if (swiftCoreMediaHandle) return;
+    dlerror();
+    swiftCoreMediaHandle=dlopen("/usr/lib/swift/libswiftCoreMedia.dylib",RTLD_NOW|RTLD_LOCAL);
+    if (swiftCoreMediaHandle) {
+        swiftRuntimeStatus=@"Loaded system libswiftCoreMedia";
+    } else {
+        const char *error=dlerror();
+        swiftRuntimeStatus=error ? [NSString stringWithUTF8String:error] : @"System Swift runtime load failed";
+    }
+}
 static void *OpenSDK(void) {
+    PrepareSwiftRuntime();
     // First check actual loaded images, not arbitrary caller-supplied paths.
     for (uint32_t i=0;i<_dyld_image_count();++i) {
         const char *p=_dyld_get_image_name(i);

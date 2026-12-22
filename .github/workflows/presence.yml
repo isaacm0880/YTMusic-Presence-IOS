@@ -34,12 +34,13 @@ jobs:
           xcrun lipo dist/YTMusicPresence.dylib -verify_arch arm64
           xcrun otool -L dist/YTMusicPresence.dylib
           if xcrun otool -L dist/YTMusicPresence.dylib | grep -q discord_partner_sdk; then exit 1; fi
+          xcrun otool -l dist/YTMusicPresence.dylib | grep -A 2 LC_RPATH | grep -F 'path /usr/lib/swift'
           xcrun otool -hv dist/YTMusicPresence.dylib
           xcrun vtool -show-build dist/YTMusicPresence.dylib
           (cd dist && shasum -a 256 YTMusicPresence.dylib > SHA256SUMS.txt)
       - uses: actions/upload-artifact@v4
         with:
-          name: YTMusicPresence-0.3.1-runtime-iOS-arm64
+          name: YTMusicPresence-0.3.2-runtime-iOS-arm64
           path: dist/
           if-no-files-found: error
           retention-days: 30
