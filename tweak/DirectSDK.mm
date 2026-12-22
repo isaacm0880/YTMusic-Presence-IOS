@@ -1,19 +1,15 @@
 #import "DirectSDK.h"
 #import "DirectID.h"
+#import "DirectABI.h"
 #import <UIKit/UIKit.h>
-#import <stdint.h>
-
-#ifndef MMP_WITH_SOCIAL_SDK
-#define MMP_WITH_SOCIAL_SDK 0
-#endif
-#if MMP_WITH_SOCIAL_SDK
-#define DISCORDPP_IMPLEMENTATION
-#include <discord_partner_sdk/discordpp.h>
-#include <memory>
-#endif
+#import <dlfcn.h>
+#import <mach-o/dyld.h>
+#import <string.h>
 
 static NSString * const IDKey = @"MMP3DiscordApplicationID";
 static NSString *status = @"Not initialized";
+static NSString *sdkVersion = @"Not loaded";
+static NSString *loaderStatus = @"Press Initialize to load SDK";
 static NSString *operation = @"None";
 static NSUInteger foregroundPumps, backgroundPumps;
 static NSDate *lastBackgroundPump;
@@ -43,13 +39,13 @@ NSString *MMPDirectReport(void) {
     NSString *scheme=valid ? [@"discord-" stringByAppendingString:idValue] : @"";
     return [NSString stringWithFormat:
         @"\n--- Direct Discord (experimental) ---\nSDK build: %@\nApplication ID: %@\n"
-        "OAuth callback scheme: %@\nGuest plist declares callback: %@\n"
+        "SDK version: %@\nLoader: %@\nOAuth callback scheme: %@\nGuest plist declares callback: %@\n"
         "Discord query scheme declared: %@\n"
         "SDK status: %@\nLast SDK operation: %@\n"
         "SDK foreground pumps: %lu\nSDK background pumps: %lu\nLast background pump: %@\n"
         "Plist declaration does not prove iOS/LiveContainer routes callbacks. No auth codes or tokens logged.\n",
-        MMP_WITH_SOCIAL_SDK ? @"Official framework linked" : @"Not included (preflight only)",
-        valid ? idValue : @"Not configured", valid ? scheme : @"Not configured",
+        @"Runtime SDK adapter (1.11.25943)",
+        valid ? idValue : @"Not configured", sdkVersion, loaderStatus, valid ? scheme : @"Not configured",
         valid ? (SchemeDeclared(scheme) ? @"Yes" : @"No") : @"Unknown",
         [[NSBundle.mainBundle objectForInfoDictionaryKey:@"LSApplicationQueriesSchemes"] isKindOfClass:NSArray.class] &&
         [[NSBundle.mainBundle objectForInfoDictionaryKey:@"LSApplicationQueriesSchemes"] containsObject:@"discord"] ? @"Yes" : @"No",
@@ -57,109 +53,203 @@ NSString *MMPDirectReport(void) {
 }
 BOOL MMPDirectBlocksRelay(void) { return blocksRelay; }
 
-#if MMP_WITH_SOCIAL_SDK
-// Main queue only. Session-only tokens are handled by the official SDK; no token persistence.
-static std::unique_ptr<discordpp::Client> client;
-static NSTimer *pump;
+// SDK session and callbacks are driven on the main thread. No credentials persisted.
+static MMPDiscordAPI api;
+static void *sdkHandle;
+static Discord_Client client;
+static Discord_AuthorizationCodeVerifier verifier;
+static bool verifierValid, initialized, ready, attempted, authPending, publishing, clearAfterPublish;
 static uint64_t initializedID;
-static bool ready, authStarted, publishing, clearAfterPublish;
-static unsigned generation;
+static uintptr_t generation;
+static NSTimer *pump;
+static bool IsSDKName(NSString *path) {
+    NSString *name=path.lastPathComponent;
+    return [name isEqualToString:@"discord_partner_sdk.dylib"] || [name isEqualToString:@"discord_partner_sdk"];
+}
+static void *OpenSDK(void) {
+    // First check actual loaded images, not arbitrary caller-supplied paths.
+    for (uint32_t i=0;i<_dyld_image_count();++i) {
+        const char *p=_dyld_get_image_name(i);
+        NSString *path=p ? [NSString stringWithUTF8String:p] : nil;
+        if (IsSDKName(path)) {
+            void *h=dlopen(p,RTLD_LAZY|RTLD_LOCAL|RTLD_NOLOAD);
+            if (h) { loaderStatus=@"SDK image already loaded"; return h; }
+        }
+    }
+    Dl_info location={};
+    NSMutableArray<NSString *> *paths=[NSMutableArray new];
+    if (dladdr((const void *)&MMPDirectInitialize,&location) && location.dli_fname) {
+        NSString *parent=[[NSString stringWithUTF8String:location.dli_fname] stringByDeletingLastPathComponent];
+        if (parent.length) {
+            [paths addObject:[parent stringByAppendingPathComponent:@"discord_partner_sdk.dylib"]];
+            [paths addObject:[parent stringByAppendingPathComponent:@"discord_partner_sdk.framework/discord_partner_sdk"]];
+        }
+    }
+    NSString *frameworks=NSBundle.mainBundle.privateFrameworksPath;
+    if (frameworks.length) [paths addObject:[frameworks stringByAppendingPathComponent:@"discord_partner_sdk.framework/discord_partner_sdk"]];
+    BOOL found=NO;
+    for (NSString *p in paths) {
+        if (![NSFileManager.defaultManager fileExistsAtPath:p]) continue;
+        found=YES;
+        dlerror();
+        void *h=dlopen(p.fileSystemRepresentation,RTLD_NOW|RTLD_LOCAL);
+        if (h) { loaderStatus=@"SDK image loaded"; return h; }
+        const char *err=dlerror();
+        loaderStatus=err ? [NSString stringWithUTF8String:err] : @"dlopen failed";
+    }
+    if (!found) loaderStatus=@"SDK not found; import separately beside presence tweak";
+    return NULL;
+}
+static BOOL BindSDK(void) {
+    if (sdkHandle) return YES;
+    void *h=OpenSDK();
+    if (!h) return NO;
+    MMPDiscordAPI candidate={};
+#define RESOLVE(ret,name,args) candidate.name=reinterpret_cast<decltype(candidate.name)>(dlsym(h,#name)); if (!candidate.name) { loaderStatus=[@"Missing SDK symbol: " stringByAppendingString:@#name]; dlclose(h); return NO; }
+    MMP_SDK_FUNCTIONS(RESOLVE)
+#undef RESOLVE
+    int major=candidate.Discord_Client_GetVersionMajor(),minor=candidate.Discord_Client_GetVersionMinor(),patch=candidate.Discord_Client_GetVersionPatch();
+    sdkVersion=[NSString stringWithFormat:@"%d.%d.%d",major,minor,patch];
+    if (major!=1 || minor!=11 || patch!=25943) { loaderStatus=@"Unsupported SDK version; expected 1.11.25943"; dlclose(h); return NO; }
+    api=candidate; sdkHandle=h;
+    loaderStatus=@"All required symbols resolved";
+    return YES;
+}
+static void DropVerifier(void) {
+    if (verifierValid) { api.Discord_AuthorizationCodeVerifier_Drop(&verifier); verifier={}; verifierValid=false; }
+}
+static bool ResultOK(Discord_ClientResult *r) {
+    if (!r) return false;
+    Discord_ClientResult owned=*r;
+    bool ok=api.Discord_ClientResult_Successful(&owned);
+    api.Discord_ClientResult_Drop(&owned);
+    return ok;
+}
+static void ReleaseString(Discord_String s) { if (s.ptr) api.Discord_Free(s.ptr); }
+static void FreeNoop(void *p) { (void)p; }
+static void *Context(void) { return reinterpret_cast<void *>(generation); }
+static bool IsCurrent(void *p) { return reinterpret_cast<uintptr_t>(p)==generation && blocksRelay; }
+static void StatusChanged(Discord_Client_Status s,Discord_Client_Error e,int32_t detail,void *p) {
+    (void)p;
+    ready=blocksRelay && s==Discord_Client_Status_Ready;
+    status=ready ? @"Ready (authenticated)" : [NSString stringWithFormat:@"Status %d, error %d, detail %d",(int)s,(int)e,(int)detail];
+}
 static void StartPump(void) {
     if (pump) return;
     pump=[NSTimer timerWithTimeInterval:0.1 repeats:YES block:^(NSTimer *t) {
         (void)t;
-        if (UIApplication.sharedApplication.applicationState==UIApplicationStateBackground) {
-            backgroundPumps++; lastBackgroundPump=NSDate.date;
-        } else foregroundPumps++;
-        discordpp::RunCallbacks();
+        if (UIApplication.sharedApplication.applicationState==UIApplicationStateBackground) { backgroundPumps++; lastBackgroundPump=NSDate.date; }
+        else foregroundPumps++;
+        api.Discord_RunCallbacks();
     }];
     [NSRunLoop.mainRunLoop addTimer:pump forMode:NSRunLoopCommonModes];
 }
 void MMPDirectInitialize(void) {
     uint64_t appID=0;
-    if (!MMPDirectValidID(AppID()) || !MMPParseAppID(AppID().UTF8String,&appID)) {
-        operation=@"Configure a valid application ID first"; return;
-    }
-    if (client) { operation=initializedID==appID ? @"SDK already initialized" : @"Relaunch to change SDK application"; return; }
-    client=std::make_unique<discordpp::Client>();
-    initializedID=appID;
-    client->SetApplicationId(appID);
-    client->SetStatusChangedCallback([](discordpp::Client::Status s, discordpp::Client::Error e, int32_t detail) {
-        ready=blocksRelay && s==discordpp::Client::Status::Ready;
-        status=[NSString stringWithFormat:@"Status %d, error %d, detail %d",(int)s,(int)e,(int)detail];
-        if (ready) status=@"Ready (authenticated)";
-    });
+    if (!MMPDirectValidID(AppID()) || !MMPParseAppID(AppID().UTF8String,&appID)) { operation=@"Configure a valid application ID first"; return; }
+    if (initialized) { operation=appID==initializedID ? @"SDK already initialized" : @"Relaunch to change application ID"; return; }
+    if (!BindSDK()) { status=@"SDK unavailable"; operation=@"Load failed; see Loader diagnostic"; return; }
+    api.Discord_Client_Init(&client);
+    if (!client.opaque) { status=@"SDK client initialization failed"; return; }
+    initialized=true; initializedID=appID;
+    api.Discord_Client_SetApplicationId(&client,appID);
+    api.Discord_Client_SetStatusChangedCallback(&client,StatusChanged,FreeNoop,NULL);
     StartPump();
-    status=@"Initialized (not authenticated)";
-    operation=@"Local SDK initialization completed";
+    status=@"Initialized (not authenticated)"; operation=@"SDK initialization completed";
+}
+static void TokenApplied(Discord_ClientResult *r,void *ctx) {
+    bool ok=ResultOK(r);
+    if (!IsCurrent(ctx)) return;
+    if (!ok) { operation=@"SDK rejected token"; blocksRelay=NO; return; }
+    operation=@"Connecting to Discord";
+    api.Discord_Client_Connect(&client);
+}
+static void TokenReceived(Discord_ClientResult *r,Discord_String access,Discord_String refresh,Discord_AuthorizationTokenType type,int32_t expires,Discord_String scopes,void *ctx) {
+    (void)expires;
+    bool ok=ResultOK(r);
+    if (IsCurrent(ctx)) {
+        if (!ok || type!=Discord_AuthorizationTokenType_Bearer || !access.ptr || !access.size) {
+            operation=@"OAuth exchange failed"; blocksRelay=NO;
+        } else {
+            operation=@"OAuth exchange succeeded; applying token";
+            api.Discord_Client_UpdateToken(&client,type,access,TokenApplied,FreeNoop,ctx);
+        }
+    }
+    ReleaseString(access); ReleaseString(refresh); ReleaseString(scopes);
+}
+static void AuthorizationReceived(Discord_ClientResult *r,Discord_String code,Discord_String redirect,void *ctx) {
+    bool ok=ResultOK(r);
+    if (IsCurrent(ctx)) {
+        authPending=false;
+        if (!ok || !code.ptr || !code.size || !redirect.ptr || !redirect.size || !verifierValid) {
+            operation=@"Authorization failed or cancelled"; blocksRelay=NO;
+        } else {
+            Discord_String secret={};
+            api.Discord_AuthorizationCodeVerifier_Verifier(&verifier,&secret);
+            operation=@"Authorization callback received; exchanging code";
+            api.Discord_Client_GetToken(&client,initializedID,code,secret,redirect,TokenReceived,FreeNoop,ctx);
+            ReleaseString(secret);
+        }
+        DropVerifier();
+    }
+    ReleaseString(code); ReleaseString(redirect);
 }
 void MMPDirectAuthorize(void) {
     if ([NSUserDefaults.standardUserDefaults boolForKey:@"MMP2RelayEnabled"]) { operation=@"Disable VPS relay first"; return; }
-    if (!client) { operation=@"Initialize SDK first"; return; }
-    if (authStarted) { operation=@"One authorization attempt per launch; relaunch to retry"; return; }
+    if (!initialized) { operation=@"Initialize SDK first"; return; }
+    if (attempted) { operation=@"One authorization attempt per launch; relaunch to retry"; return; }
     uint64_t appID=0;
     if (!MMPDirectValidID(AppID()) || !MMPParseAppID(AppID().UTF8String,&appID) || appID!=initializedID) { operation=@"Application ID changed; relaunch"; return; }
-    authStarted=true; blocksRelay=YES;
-    const unsigned attempt=++generation;
-    auto verifier=client->CreateAuthorizationCodeVerifier();
-    discordpp::AuthorizationArgs args{};
-    args.SetClientId(appID);
-    args.SetScopes(discordpp::Client::GetDefaultPresenceScopes());
-    args.SetCodeChallenge(verifier.Challenge());
+    attempted=true; authPending=true; blocksRelay=YES; ++generation;
+    Discord_AuthorizationArgs args={}; Discord_AuthorizationCodeChallenge challenge={}; Discord_String scopes={};
+    api.Discord_Client_CreateAuthorizationCodeVerifier(&client,&verifier);
+    verifierValid=verifier.opaque!=NULL;
+    if (!verifierValid) { authPending=false; blocksRelay=NO; operation=@"SDK PKCE verifier creation failed"; return; }
+    api.Discord_AuthorizationCodeVerifier_Challenge(&verifier,&challenge);
+    api.Discord_Client_GetDefaultPresenceScopes(&scopes);
+    api.Discord_AuthorizationArgs_Init(&args);
+    api.Discord_AuthorizationArgs_SetClientId(&args,appID);
+    api.Discord_AuthorizationArgs_SetScopes(&args,scopes);
+    api.Discord_AuthorizationArgs_SetCodeChallenge(&args,&challenge);
     operation=@"Waiting for Discord authorization callback";
-    client->Authorize(args,[verifier,appID,attempt](auto result, auto code, auto redirectUri) {
-        if (attempt!=generation) return;
-        if (!result.Successful()) { operation=@"Authorization failed or cancelled"; blocksRelay=NO; return; }
-        operation=@"Authorization callback received; exchanging code";
-        client->GetToken(appID,code,verifier.Verifier(),redirectUri,
-            [attempt](discordpp::ClientResult result, std::string accessToken, std::string refreshToken,
-                    discordpp::AuthorizationTokenType tokenType, int32_t expiresIn, std::string scope) {
-                (void)refreshToken; (void)expiresIn; (void)scope;
-                if (attempt!=generation) return;
-                if (!result.Successful()) { operation=@"OAuth exchange failed"; blocksRelay=NO; return; }
-                operation=@"OAuth exchange succeeded; applying token";
-                client->UpdateToken(tokenType,accessToken,[attempt](discordpp::ClientResult result) {
-                    if (attempt!=generation) return;
-                    if (!result.Successful()) { operation=@"SDK token update failed"; blocksRelay=NO; return; }
-                    operation=@"Connecting to Discord";
-                    client->Connect();
-                });
-            });
-    });
+    api.Discord_Client_Authorize(&client,&args,AuthorizationReceived,FreeNoop,Context());
+    api.Discord_AuthorizationArgs_Drop(&args);
+    api.Discord_AuthorizationCodeChallenge_Drop(&challenge);
+    ReleaseString(scopes);
+}
+static Discord_String Borrow(const char *v) { return {(uint8_t *)v,strlen(v)}; }
+static void Published(Discord_ClientResult *r,void *ctx) {
+    bool ok=ResultOK(r);
+    if (!IsCurrent(ctx)) return;
+    publishing=false;
+    operation=ok ? @"Test update acknowledged; verify profile" : @"Test update rejected";
+    if (clearAfterPublish) { clearAfterPublish=false; MMPDirectClear(); }
 }
 void MMPDirectPublishTest(void) {
-    if (!ready || !blocksRelay || !client || publishing) { operation=@"Not ready or update pending"; return; }
-    discordpp::Activity activity;
-    activity.SetType(discordpp::ActivityTypes::Listening);
-    activity.SetDetails("Music Presence test");
-    activity.SetState("iOS SDK compatibility");
-    publishing=true;
-    const unsigned attempt=generation;
-    operation=@"Publishing fixed test activity";
-    client->UpdateRichPresence(activity,[attempt](discordpp::ClientResult result) {
-        if (attempt!=generation) return;
-        publishing=false;
-        operation=result.Successful() ? @"Test update acknowledged; verify profile" : @"Test update rejected";
-        if (clearAfterPublish) { clearAfterPublish=false; MMPDirectClear(); }
-    });
+    if (!ready || !blocksRelay || publishing) { operation=@"Not ready or update pending"; return; }
+    Discord_Activity a={};
+    api.Discord_Activity_Init(&a);
+    api.Discord_Activity_SetType(&a,Discord_ActivityTypes_Listening);
+    Discord_String title=Borrow("Music Presence test"),detail=Borrow("iOS SDK compatibility");
+    api.Discord_Activity_SetDetails(&a,&title);
+    api.Discord_Activity_SetState(&a,&detail);
+    publishing=true; operation=@"Publishing fixed test activity";
+    api.Discord_Client_UpdateRichPresence(&client,&a,Published,FreeNoop,Context());
+    api.Discord_Activity_Drop(&a);
 }
 void MMPDirectClear(void) {
-    if (!client || !ready) { operation=@"Not connected"; return; }
+    if (!ready) { operation=@"Not connected"; return; }
     if (publishing) { clearAfterPublish=true; operation=@"Clear queued after pending update"; return; }
-    client->ClearRichPresence(); operation=@"Clear requested (verify profile)";
+    api.Discord_Client_ClearRichPresence(&client); operation=@"Clear requested (verify profile)";
 }
 void MMPDirectDisconnect(void) {
-    if (!client) return;
+    if (!initialized) return;
     if (publishing) { operation=@"Wait for pending update before disconnect"; return; }
-    if (ready) client->ClearRichPresence();
-    ++generation; ready=false; blocksRelay=NO;
-    client->Disconnect();
+    if (ready) api.Discord_Client_ClearRichPresence(&client);
+    bool abort=authPending;
+    ++generation; ready=false; authPending=false; blocksRelay=NO;
+    if (abort) api.Discord_Client_AbortAuthorize(&client);
+    DropVerifier();
+    api.Discord_Client_Disconnect(&client);
     operation=@"Disconnect requested; relaunch to authorize again";
 }
-#else
-void MMPDirectInitialize(void) { status=@"Official iOS SDK not included"; operation=@"Preflight only; SDK-enabled build required"; }
-void MMPDirectAuthorize(void) { MMPDirectInitialize(); }
-void MMPDirectPublishTest(void) { MMPDirectInitialize(); }
-void MMPDirectClear(void) { MMPDirectInitialize(); }
-void MMPDirectDisconnect(void) { MMPDirectInitialize(); }
-#endif
