@@ -1,10 +1,26 @@
-# 0.3.3 — direct Discord runtime experiment
+# 0.3.4 — direct Discord runtime experiment
 
 Unlike 0.3.0, this build can load the separately installed official iOS SDK
 1.11.25943 at runtime. The repository and CI artifact contain only our code,
 not the proprietary framework or its headers. The ABI table was checked
 against the supplied official device C header. Actual iPhone loading and OAuth
 remain device tests.
+
+## 0.3.4 YTMusicUltimate sign-in conflict
+
+The user observed the exact YTMusicUltimate "Workaround activated" warning
+during Discord authorization. Upstream's Sideloading.x hooks the first
+SFAuthenticationViewController appearance, dismisses it, then shows the
+RETRY_LOGIN warning. Our previous one-attempt-per-launch restriction made
+that behavior especially problematic. A failed or cancelled SDK authorization
+callback before token exchange now allows a fresh manual PKCE attempt in the
+same process. Concurrent authorization, token exchange and active sessions
+are still blocked; there is no automatic retry. Once token exchange has been
+attempted, relaunch to start over. The warning itself is not modified.
+After the first warning dismiss it, wait for the failed callback, then tap
+Authorize again without restarting YouTube Music.
+
+Upstream reference: https://github.com/dayanch96/YTMusicUltimate/blob/e5530b1a1323d6ae48dd4fe0f1f2b932d59962ba/Source/Sideloading.x
 
 ## 0.3.3 Authorization diagnostics
 
@@ -48,7 +64,7 @@ unverified on-device compatibility test, not proof of OAuth availability.
   The iOS host must declare the corresponding URL scheme and `discord` query
   scheme. LiveContainer guest declarations do not prove system routing.
 - Tap Authorize Discord only when ready; inspect callback status. No secrets
-  or raw tokens are needed. One attempt per launch. If Ready, publish the fixed
+  or raw tokens are needed. Manual retries after failed authorization before token exchange are supported. If Ready, publish the fixed
   test activity, verify from Discord, then clear and disconnect. This does not
   publish actual music metadata, store tokens, refresh tokens or reconnect
   automatically. Clear is a request, not confirmation. Background pump counts

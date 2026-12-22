@@ -15,7 +15,7 @@ static NSString *operation = @"None";
 static NSString *lastResult = @"None";
 static NSString *authTiming = @"Not attempted";
 static NSTimeInterval authStartedAt;
-static NSUInteger authStartBackgroundPumps;
+static NSUInteger authStartBackgroundPumps, authAttempts;
 static NSUInteger foregroundPumps, backgroundPumps;
 static NSDate *lastBackgroundPump;
 static BOOL blocksRelay;
@@ -46,7 +46,7 @@ NSString *MMPDirectReport(void) {
         @"\n--- Direct Discord (experimental) ---\nSDK build: %@\nApplication ID: %@\n"
         "SDK version: %@\nLoader: %@\nSwift CoreMedia runtime: %@\nOAuth callback scheme: %@\nGuest plist declares callback: %@\n"
         "Discord query scheme declared: %@\n"
-        "SDK status: %@\nLast SDK operation: %@\nLast SDK result: %@\nAuthorization timing: %@\n"
+        "SDK status: %@\nLast SDK operation: %@\nLast SDK result: %@\nAuthorization attempts: %lu\nAuthorization timing: %@\n"
         "SDK foreground pumps: %lu\nSDK background pumps: %lu\nLast background pump: %@\n"
         "Plist declaration does not prove iOS/LiveContainer routes callbacks. No auth codes or tokens logged.\n",
         @"Runtime SDK adapter (1.11.25943)",
@@ -54,7 +54,7 @@ NSString *MMPDirectReport(void) {
         valid ? (SchemeDeclared(scheme) ? @"Yes" : @"No") : @"Unknown",
         [[NSBundle.mainBundle objectForInfoDictionaryKey:@"LSApplicationQueriesSchemes"] isKindOfClass:NSArray.class] &&
         [[NSBundle.mainBundle objectForInfoDictionaryKey:@"LSApplicationQueriesSchemes"] containsObject:@"discord"] ? @"Yes" : @"No",
-        status, operation, lastResult, authTiming, (unsigned long)foregroundPumps, (unsigned long)backgroundPumps, lastBackgroundPump ?: @"none"];
+        status, operation, lastResult, (unsigned long)authAttempts, authTiming, (unsigned long)foregroundPumps, (unsigned long)backgroundPumps, lastBackgroundPump ?: @"none"];
 }
 BOOL MMPDirectBlocksRelay(void) { return blocksRelay; }
 
@@ -233,7 +233,10 @@ static void AuthorizationReceived(Discord_ClientResult *r,Discord_String code,Di
             NSProcessInfo.processInfo.systemUptime-authStartedAt,(unsigned long)(backgroundPumps-authStartBackgroundPumps),
             code.ptr && code.size ? @"Yes" : @"No",redirect.ptr && redirect.size ? @"Yes" : @"No"];
         if (!ok || !code.ptr || !code.size || !redirect.ptr || !redirect.size || !verifierValid) {
-            operation=@"Authorization failed or cancelled"; blocksRelay=NO;
+            // No token exchange was started. Let the user retry with a new PKCE verifier
+            // after dismissing any host app sign-in workaround; no automatic retry.
+            operation=@"Authorization failed or cancelled; you may retry"; blocksRelay=NO;
+            attempted=false;
         } else {
             Discord_String secret={};
             api.Discord_AuthorizationCodeVerifier_Verifier(&verifier,&secret);
@@ -248,10 +251,11 @@ static void AuthorizationReceived(Discord_ClientResult *r,Discord_String code,Di
 void MMPDirectAuthorize(void) {
     if ([NSUserDefaults.standardUserDefaults boolForKey:@"MMP2RelayEnabled"]) { operation=@"Disable VPS relay first"; return; }
     if (!initialized) { operation=@"Initialize SDK first"; return; }
-    if (attempted) { operation=@"One authorization attempt per launch; relaunch to retry"; return; }
+    if (authPending || blocksRelay || publishing) { operation=@"Authorization or connection already active"; return; }
+    if (attempted) { operation=@"A token exchange or connection was attempted; relaunch to retry"; return; }
     uint64_t appID=0;
     if (!MMPDirectValidID(AppID()) || !MMPParseAppID(AppID().UTF8String,&appID) || appID!=initializedID) { operation=@"Application ID changed; relaunch"; return; }
-    attempted=true; authPending=true; blocksRelay=YES; ++generation;
+    attempted=true; authPending=true; blocksRelay=YES; ++generation; ++authAttempts;
     authStartedAt=NSProcessInfo.processInfo.systemUptime;
     authStartBackgroundPumps=backgroundPumps;
     authTiming=@"Awaiting SDK authorization callback";
@@ -259,7 +263,7 @@ void MMPDirectAuthorize(void) {
     Discord_AuthorizationArgs args={}; Discord_AuthorizationCodeChallenge challenge={}; Discord_String scopes={};
     api.Discord_Client_CreateAuthorizationCodeVerifier(&client,&verifier);
     verifierValid=verifier.opaque!=NULL;
-    if (!verifierValid) { authPending=false; blocksRelay=NO; operation=@"SDK PKCE verifier creation failed"; return; }
+    if (!verifierValid) { authPending=false; blocksRelay=NO; attempted=false; operation=@"SDK PKCE verifier creation failed"; return; }
     api.Discord_AuthorizationCodeVerifier_Challenge(&verifier,&challenge);
     api.Discord_Client_GetDefaultPresenceScopes(&scopes);
     api.Discord_AuthorizationArgs_Init(&args);
