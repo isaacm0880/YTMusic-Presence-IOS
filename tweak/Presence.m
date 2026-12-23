@@ -206,7 +206,7 @@ static NSString *MMPReport(NSDictionary *info) {
         return [[a description] compare:[b description]];
     }];
     NSString *base = [NSString stringWithFormat:
-        @"YTMusic Discord Presence 0.4.2\n"
+        @"YTMusic Discord Presence 0.5.0\n"
          "Mode: %@\n"
          "Sample: %@\n"
          "iOS: %@\n"
@@ -239,6 +239,8 @@ static NSString *MMTime(NSNumber *v) {
     return [NSString stringWithFormat:@"%ld:%02ld", (long)(seconds/60), (long)(seconds%60)];
 }
 @interface MMPPreviewController : UIViewController
+@property(nonatomic,strong) UISwitch *sharing, *artworkToggle, *listen, *saver;
+@property(nonatomic,strong) UIStackView *advanced;
 @property(nonatomic,strong) UITextView *report;
 @property(nonatomic,strong) NSTimer *timer;
 @property(nonatomic,strong) UILabel *titleLabel;
@@ -270,7 +272,6 @@ static NSString *MMTime(NSNumber *v) {
     self.title = @"Music Presence";
     self.view.backgroundColor = UIColor.systemBackgroundColor;
     self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone target:self action:@selector(close)];
-    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:@"Copy" style:UIBarButtonItemStylePlain target:self action:@selector(copySnapshot)];
     self.art = [UIImageView new]; self.art.contentMode = UIViewContentModeScaleAspectFill; self.art.clipsToBounds = YES;
     self.art.layer.cornerRadius = 10; self.art.backgroundColor = UIColor.secondarySystemBackgroundColor;
     [self.art.widthAnchor constraintEqualToConstant:84].active = YES; [self.art.heightAnchor constraintEqualToConstant:84].active = YES;
@@ -287,15 +288,41 @@ static NSString *MMTime(NSNumber *v) {
     self.configureButton = [UIButton buttonWithType:UIButtonTypeSystem];
     [self.configureButton setTitle:@"Configure HTTPS relay" forState:UIControlStateNormal];
     [self.configureButton addTarget:self action:@selector(configure) forControlEvents:UIControlEventTouchUpInside];
-    UIButton *directButton = [UIButton buttonWithType:UIButtonTypeSystem];
-    [directButton setTitle:@"Direct Discord · experimental" forState:UIControlStateNormal];
-    [directButton addTarget:self action:@selector(directMenu) forControlEvents:UIControlEventTouchUpInside];
-    UIStackView *header = [[UIStackView alloc] initWithArrangedSubviews:@[track,self.progress,self.progressLabel,self.statusLabel,
-        [self switchRow:@"Enable VPS relay" toggle:self.relaySwitch], [self switchRow:@"Hide when paused" toggle:self.pauseSwitch], self.configureButton, directButton]];
-    header.axis = UILayoutConstraintAxisVertical; header.spacing = 9; header.translatesAutoresizingMaskIntoConstraints = NO;
-    self.report = [UITextView new]; self.report.editable = NO; self.report.font = [UIFont monospacedSystemFontOfSize:12 weight:UIFontWeightRegular]; self.report.textColor = UIColor.labelColor; self.report.backgroundColor = UIColor.secondarySystemBackgroundColor; self.report.layer.cornerRadius = 8; self.report.translatesAutoresizingMaskIntoConstraints = NO;
+    self.sharing=[UISwitch new];
+    [self.sharing addTarget:self action:@selector(changeSharing) forControlEvents:UIControlEventValueChanged];
+    self.artworkToggle=[UISwitch new]; self.listen=[UISwitch new]; self.saver=[UISwitch new];
+    for (UISwitch *toggle in @[self.artworkToggle,self.listen,self.saver])
+        [toggle addTarget:self action:@selector(changeOptions) forControlEvents:UIControlEventValueChanged];
+    UIButton *more=[UIButton buttonWithType:UIButtonTypeSystem];
+    [more setTitle:@"Advanced settings and diagnostics" forState:UIControlStateNormal];
+    [more addTarget:self action:@selector(toggleAdvanced:) forControlEvents:UIControlEventTouchUpInside];
+    UIButton *account=[UIButton buttonWithType:UIButtonTypeSystem];
+    [account setTitle:@"Discord account and application" forState:UIControlStateNormal];
+    [account addTarget:self action:@selector(directMenu) forControlEvents:UIControlEventTouchUpInside];
+    UIButton *copy=[UIButton buttonWithType:UIButtonTypeSystem];
+    [copy setTitle:@"Copy diagnostics" forState:UIControlStateNormal];
+    [copy addTarget:self action:@selector(copySnapshot) forControlEvents:UIControlEventTouchUpInside];
+    self.report=[UITextView new]; self.report.editable=NO;
+    self.report.font=[UIFont monospacedSystemFontOfSize:12 weight:UIFontWeightRegular];
+    self.report.backgroundColor=UIColor.secondarySystemBackgroundColor; self.report.layer.cornerRadius=10;
+    [self.report.heightAnchor constraintEqualToConstant:300].active=YES;
+    self.advanced=[[UIStackView alloc] initWithArrangedSubviews:@[account,
+        [self switchRow:@"VPS relay (storage only)" toggle:self.relaySwitch], self.configureButton,copy,self.report]];
+    self.advanced.axis=UILayoutConstraintAxisVertical; self.advanced.spacing=12; self.advanced.hidden=YES;
+    UILabel *privacy=[self label:@"Shares song, artist, album and timing. Login is saved in Keychain and sharing resumes on launch." size:13 bold:NO];
+    privacy.numberOfLines=0;
+    UIStackView *header=[[UIStackView alloc] initWithArrangedSubviews:@[track,self.progress,self.progressLabel,
+        [self switchRow:@"Share on Discord" toggle:self.sharing],self.statusLabel,privacy,
+        [self switchRow:@"Hide when paused" toggle:self.pauseSwitch],
+        [self switchRow:@"Show artwork" toggle:self.artworkToggle],
+        [self switchRow:@"Use smaller thumbnails" toggle:self.saver],
+        [self switchRow:@"Listen on YouTube Music button" toggle:self.listen],
+        more,self.advanced]];
+    header.axis=UILayoutConstraintAxisVertical; header.spacing=14; header.translatesAutoresizingMaskIntoConstraints=NO;
+    [header setCustomSpacing:4 afterView:self.progress];
+    [header setCustomSpacing:24 afterView:self.progressLabel];
     UIScrollView *scroll = [UIScrollView new]; scroll.translatesAutoresizingMaskIntoConstraints = NO;
-    [self.view addSubview:scroll]; [scroll addSubview:header]; [scroll addSubview:self.report];
+    [self.view addSubview:scroll]; [scroll addSubview:header];
     UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
     [NSLayoutConstraint activateConstraints:@[
         [scroll.topAnchor constraintEqualToAnchor:safe.topAnchor], [scroll.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor],
@@ -304,10 +331,7 @@ static NSString *MMTime(NSNumber *v) {
         [header.leadingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.leadingAnchor constant:16],
         [header.trailingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.trailingAnchor constant:-16],
         [header.widthAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.widthAnchor constant:-32],
-        [self.report.topAnchor constraintEqualToAnchor:header.bottomAnchor constant:14],
-        [self.report.leadingAnchor constraintEqualToAnchor:header.leadingAnchor], [self.report.trailingAnchor constraintEqualToAnchor:header.trailingAnchor],
-        [self.report.heightAnchor constraintEqualToConstant:300],
-        [self.report.bottomAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.bottomAnchor constant:-16]
+        [header.bottomAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.bottomAnchor constant:-16]
     ]];
 }
 - (void)viewWillAppear:(BOOL)animated {
@@ -332,9 +356,34 @@ static NSString *MMTime(NSNumber *v) {
     }
     self.relaySwitch.on = [prefs boolForKey:EnabledKey]; self.pauseSwitch.on = [prefs boolForKey:HidePausedKey];
     self.configureButton.enabled = !self.relaySwitch.on;
-    self.statusLabel.text = self.relaySwitch.on ? relayStatus : (MMPDirectBlocksRelay() ? (MMPDirectLiveEnabled() ? @"Direct Discord • live music sharing" : @"Direct Discord test session • fixed activity only") : @"Local preview • no track sharing");
+    self.sharing.on=MMPDirectRequested(); self.sharing.enabled=!self.relaySwitch.on;
+    self.artworkToggle.on=[prefs boolForKey:@"MMP5Artwork"]; self.listen.on=[prefs boolForKey:@"MMP5Listen"];
+    self.saver.on=[prefs boolForKey:@"MMP5Saver"]; self.saver.enabled=self.artworkToggle.on;
+    self.statusLabel.text=self.relaySwitch.on ? relayStatus : MMPDirectSummary();
+    self.statusLabel.numberOfLines=0;
     self.relaySwitch.enabled = !MMPDirectBlocksRelay();
+    if (self.advanced.hidden) return;
     CGPoint offset = self.report.contentOffset; self.report.text = MMPReport(info); [self.report setContentOffset:offset animated:NO];
+}
+- (void)toggleAdvanced:(UIButton *)button {
+    self.advanced.hidden=!self.advanced.hidden;
+    [button setTitle:self.advanced.hidden?@"Advanced settings and diagnostics":@"Hide advanced settings" forState:UIControlStateNormal];
+    [self refresh];
+}
+- (void)changeOptions {
+    NSUserDefaults *prefs=NSUserDefaults.standardUserDefaults;
+    [prefs setBool:self.artworkToggle.on forKey:@"MMP5Artwork"];
+    [prefs setBool:self.listen.on forKey:@"MMP5Listen"];
+    [prefs setBool:self.saver.on forKey:@"MMP5Saver"];
+    [self refresh];
+}
+- (void)changeSharing {
+    if (!self.sharing.on) MMPDirectClear();
+    else {
+        MMPDirectEnableLive();
+        if (!MMPDirectBlocksRelay()) MMPDirectAuthorize();
+    }
+    [self refresh];
 }
 - (void)pauseChanged { [NSUserDefaults.standardUserDefaults setBool:self.pauseSwitch.on forKey:HidePausedKey]; }
 - (void)relayChanged {
@@ -374,20 +423,16 @@ static NSString *MMTime(NSNumber *v) {
     [self presentViewController:alert animated:YES completion:nil];
 }
 - (void)directMenu {
-    UIAlertController *alert=[UIAlertController alertControllerWithTitle:@"Direct Discord experiment"
+    UIAlertController *alert=[UIAlertController alertControllerWithTitle:@"Discord account"
         message:@"No VPS required. Connect & enable shares song, artist, album, timing and available YouTube thumbnails. Login is saved in Keychain; sharing resumes automatically until stopped or disconnected." preferredStyle:UIAlertControllerStyleAlert];
     __weak MMPPreviewController *weakSelf=self;
     [alert addAction:[UIAlertAction actionWithTitle:@"Set application ID" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
         (void)a; [weakSelf directConfigure];
     }]];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Initialize Discord SDK" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){ (void)a; MMPDirectInitialize(); [weakSelf refresh]; }]];
     [alert addAction:[UIAlertAction actionWithTitle:@"Connect Discord & enable" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){
         (void)a;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(0.4*NSEC_PER_SEC)),dispatch_get_main_queue(),^{ MMPDirectAuthorize(); [weakSelf refresh]; });
     }]];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Publish fixed test activity" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){ (void)a; MMPDirectPublishTest(); [weakSelf refresh]; }]];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Resume live music sharing" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){ (void)a; MMPDirectEnableLive(); [weakSelf refresh]; }]];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Stop sharing / clear activity" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){ (void)a; MMPDirectClear(); [weakSelf refresh]; }]];
     [alert addAction:[UIAlertAction actionWithTitle:@"Disconnect / forget login" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a){ (void)a; MMPDirectDisconnect(); [weakSelf refresh]; }]];
     [alert addAction:[UIAlertAction actionWithTitle:@"Close" style:UIAlertActionStyleCancel handler:nil]];
     [self presentViewController:alert animated:YES completion:nil];
@@ -431,11 +476,11 @@ static void MMPStage(NSString *stage) {
         if (!MMPStages) MMPStages = [NSMutableArray new];
         if ([MMPStages containsObject:stage]) return;
         [MMPStages addObject:stage];
-        NSLog(@"[YTMusicPresence 0.4.2] %@", stage);
+        NSLog(@"[YTMusicPresence 0.5.0] %@", stage);
         NSURL *docs = [[NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask] firstObject];
         if (!docs) return;
         NSURL *path = [docs URLByAppendingPathComponent:@"YTMusicPresence-launch.txt"];
-        NSString *report = [NSString stringWithFormat:@"YTMusicPresence 0.4.2\n%@\n%@\n", NSDate.date, [MMPStages componentsJoinedByString:@"\n"]];
+        NSString *report = [NSString stringWithFormat:@"YTMusicPresence 0.5.0\n%@\n%@\n", NSDate.date, [MMPStages componentsJoinedByString:@"\n"]];
         [report writeToURL:path atomically:YES encoding:NSUTF8StringEncoding error:NULL];
     }
 }
@@ -623,9 +668,9 @@ static BOOL MMPInstallMenuHook(void) {
 
 static MMPDebugLauncher *launcher;
 __attribute__((constructor)) static void MMPStart(void) {
-    NSLog(@"[YTMusicPresence 0.4.2] Dylib constructor ran");
+    NSLog(@"[YTMusicPresence 0.5.0] Dylib constructor ran");
     dispatch_async(dispatch_get_main_queue(), ^{
-        [NSUserDefaults.standardUserDefaults registerDefaults:@{HidePausedKey:@YES}];
+        [NSUserDefaults.standardUserDefaults registerDefaults:@{HidePausedKey:@YES, @"MMP3DiscordApplicationID":@"1584941315244957759", @"MMP5Artwork":@YES, @"MMP5Saver":@YES}];
         launcher = [MMPDebugLauncher new];
         [launcher attach];
         launcher.timer = [NSTimer scheduledTimerWithTimeInterval:1 repeats:YES block:^(NSTimer *timer) {

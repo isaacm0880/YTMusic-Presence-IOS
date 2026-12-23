@@ -1,10 +1,12 @@
 # MaxMusic Discord Presence
 
-Experimental independent Theos tweak and private VPS playback relay for YouTube Music on iOS, including MaxMusic. **Direct Discord publication is experimental and explicitly opt-in.** It validates the phone-to-relay half of the design without handling Discord passwords, user tokens, or unofficial gateways.
+## iOS development build 0.5.0
 
-## Direct Discord experiment (0.4.2)
+[Setup and phone tests](docs/direct-sdk.md) · [Download from a successful iOS workflow](../../actions/workflows/presence.yml)
 
-Phone-only testing now has priority. The CI dylib can load the separately installed official iOS SDK 1.11.25943 at runtime. See [direct SDK experiment](docs/direct-sdk.md). No SDK binary is distributed by this repo; 0.3.4 confirmed direct SDK initialization, OAuth and visible fixed Listening activity on iPhone; 0.4.0 confirmed live song and timing on Discord; 0.4.1 adds remembered OAuth login, automatic sharing after setup, refresh, and checked public thumbnail artwork (phone validation pending). 0.4.2 supports deferred SDK loading to avoid LiveContainer startup errors; turn off only the SDK toggle, leaving the presence tweak enabled. The existing VPS relay is optional.
+Direct Discord sharing is opt-in. Open Music Presence and switch on **Share on Discord**. The default public application ID is `1584941315244957759`. Each user authorizes their own Discord account. Existing overrides and saved sessions are preserved. The separate Docker relay stores playback only and is optional.
+
+Version 0.4.2 was tested with YTMusicUltimate 9.37.2 in a shared LiveContainer guest. Artwork, playback timing, automatic login after restart and deferred SDK loading worked. MaxMusic and 0.5.0 device testing remain open. The CI artifact contains the presence adapter only. Obtain Discord Social SDK 1.11.25943 separately.
 
 ## Status
 

@@ -1,4 +1,26 @@
-# 0.4.2 — direct Discord runtime experiment
+# Direct Discord on iOS · 0.5.0
+
+For existing 0.4.2 installations, replace only YTMusicPresence.dylib. Leave the SDK switch off. See the deferred loading instructions below for a fresh setup. Use **Share on Discord** to sign in or resume a saved login. Sharing stays off until requested. Previously saved preferences take priority over defaults. Advanced settings contains the application override, sign-out, diagnostics and optional storage-only relay.
+
+The public default application ID is 1584941315244957759. No developer credentials are bundled. A second account still needs to verify access to that application.
+
+- Standard thumbnails are the default. Turning off smaller thumbnails requests maxresdefault with hqdefault fallback. Discord controls the final crop and some videos include black bars. A 64-entry memory cache stores successful URL choices only.
+- The optional Listen button starts off. It uses a candidate video ID only after a successful thumbnail check. This cannot prove track identity. The link can reveal a video ID, including unlisted content. With both artwork and the button off the adapter skips thumbnail checks. With just the button enabled it still checks the standard thumbnail.
+- The redundant artwork tooltip is removed. Retry after a terminal disconnect starts at five seconds and backs off to two minutes. The SDK handles its own reconnecting state. Transient refresh failures retry after two minutes. iOS suspension may delay these operations.
+
+## Distribution review
+
+Discord Social SDK Terms section 2(a) permits compliant distribution integrated into an application. Section 2(b) restricts separate redistribution. No public confirmation was found covering this specific injected integration or a separately importable SDK file bundled alongside it. Keep vendor binaries and headers outside GitHub and CI artifacts pending clarification from Discord. The independently built presence adapter contains dynamic API bindings only.
+
+https://support-dev.discord.com/hc/en-us/articles/30225844245271-Discord-Social-SDK-Terms
+
+## Phone checks still needed
+
+1. Upgrade without reauthorizing, then stop sharing and restart. Confirm it remains off. Enable again and check the profile.
+2. Try an independent Discord account with the default ID. Check the optional button from another account, including its destination. Compare both image modes and a track without artwork.
+3. Lose connectivity during playback, then reconnect and change songs. Check that the current track replaces the old one. Lock the phone across multiple songs and test after access-token expiry. Inspect advanced diagnostics without sharing credentials.
+4. Repeat in MaxMusic. Check pause, seek, skip, logout and restart.
+
 
 Unlike 0.3.0, this build can load the separately installed official iOS SDK
 1.11.25943 at runtime. The repository and CI artifact contain only our code,
@@ -141,7 +163,7 @@ unverified on-device compatibility test, not proof of OAuth availability.
   only the SDK toggle to defer its load to the presence adapter (see 0.4.2).
   If this crashes at launch, remove the SDK and run the presence dylib alone.
 - With VPS relay disabled, open Account > Discord Presence > Direct Discord,
-  set your public application ID and tap Connect Discord & enable. Copy the
+  use the default ID or configure your own, then enable Share on Discord. Copy the
   report if initialization or authorization fails. Expect SDK version
   1.11.25943.
 - An initialized SDK does not mean authentication works. Confirm Discord

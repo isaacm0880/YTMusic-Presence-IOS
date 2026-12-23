@@ -84,7 +84,18 @@ static MMPPresenceTimes lastTimes;
 static double lastLiveAttempt;
 static NSDictionary *session;
 static bool tokenBusy, restored, disconnectAfterPublish;
-static double nextRestore, nextRefresh;
+static double nextRestore, nextRefresh, retryConnection;
+static unsigned reconnects;
+BOOL MMPDirectRequested(void) { return WantsLive(); }
+NSString *MMPDirectSummary(void) {
+    if (authPending) return @"Waiting for Discord approval";
+    if (!WantsLive()) return !blocksRelay && ![operation isEqual:@"None"] ? operation : @"Sharing off";
+    if (!blocksRelay) return operation;
+    if (retryConnection) return @"Offline · waiting to reconnect";
+    if (!ready) return @"Connecting to Discord…";
+    if ([keychainStatus containsString:@"failed"] || [keychainStatus containsString:@"No usable"]) return keychainStatus;
+    return liveStatus;
+}
 static NSDictionary *SessionQuery(void) {
     return @{(__bridge id)kSecClass:(__bridge id)kSecClassGenericPassword,
              (__bridge id)kSecAttrService:@"uk.sac.ytmusicpresence.discord.v1",
@@ -255,6 +266,12 @@ static void StatusChanged(Discord_Client_Status s,Discord_Client_Error e,int32_t
     (void)p;
     bool wasReady=ready;
     ready=blocksRelay && s==Discord_Client_Status_Ready;
+    if (ready) reconnects=0;
+    retryConnection=0;
+    if (s==Discord_Client_Status_Disconnected && blocksRelay && ValidSession(session) && !authPending && !tokenBusy) {
+        retryConnection=NSProcessInfo.processInfo.systemUptime+MIN(120u,5u << MIN(reconnects,5u));
+        ++reconnects;
+    }
     if (wasReady && !ready) { lastSignature=nil; if (liveEnabled) liveStatus=@"Waiting for connection"; }
     status=ready ? @"Ready (authenticated)" : [NSString stringWithFormat:@"Status %d, error %d, detail %d",(int)s,(int)e,(int)detail];
 }
@@ -285,17 +302,24 @@ static void TokenApplied(Discord_ClientResult *r,void *ctx) {
     bool ok=ResultOK(r,@"Token update",IsCurrent(ctx));
     if (!IsCurrent(ctx)) return;
     tokenBusy=false;
-    if (!ok) { operation=@"SDK rejected token; reconnect manually"; liveEnabled=NO; liveStatus=@"Needs login"; blocksRelay=NO; attempted=false; ready=false; api.Discord_Client_Disconnect(&client); return; }
+    if (!ok) { SetConsent(NO); operation=@"SDK rejected token; reconnect manually"; liveEnabled=NO; liveStatus=@"Needs login"; blocksRelay=NO; attempted=false; ready=false; api.Discord_Client_Disconnect(&client); return; }
     if (WantsLive() && !liveEnabled) StartLive();
     if (!ready) { operation=@"Connecting to Discord"; api.Discord_Client_Connect(&client); }
     else operation=@"Discord login refreshed";
 }
 static void TokenReceived(Discord_ClientResult *r,Discord_String access,Discord_String refresh,Discord_AuthorizationTokenType type,int32_t expires,Discord_String scopes,void *ctx) {
+    int http=r?(int)api.Discord_ClientResult_Status(r):0;
     bool ok=ResultOK(r,@"Token exchange / refresh",IsCurrent(ctx));
     if (IsCurrent(ctx)) {
         NSString *a=TokenString(access), *f=TokenString(refresh) ?: session[@"refresh"];
         if (!ok || type!=Discord_AuthorizationTokenType_Bearer || !a.length || expires<=0) {
-            tokenBusy=false; operation=@"OAuth exchange / refresh failed; connect again";
+            if (!ok && ValidSession(session) && (http==0 || http==429 || http>=500)) {
+                tokenBusy=false; nextRefresh=NSProcessInfo.processInfo.systemUptime+120;
+                if (!ready) retryConnection=nextRefresh;
+                operation=@"Refresh interrupted · retry in two minutes";
+                ReleaseString(access); ReleaseString(refresh); ReleaseString(scopes); return;
+            }
+            SetConsent(NO); tokenBusy=false; operation=@"OAuth exchange / refresh failed; connect again";
             liveEnabled=NO; liveStatus=@"Needs login"; blocksRelay=NO; attempted=false;
             ready=false; api.Discord_Client_Disconnect(&client);
         } else {
@@ -317,6 +341,12 @@ void MMPDirectAutoStart(void) {
     if (!WantsLive() || [NSUserDefaults.standardUserDefaults boolForKey:@"MMP2RelayEnabled"] || !MMPDirectValidID(AppID())) return;
     double now=NSProcessInfo.processInfo.systemUptime;
     if (blocksRelay) {
+        if (retryConnection && now>=retryConnection && !tokenBusy && ValidSession(session)) {
+            retryConnection=0;
+            if ([session[@"expires"] doubleValue]<=NSDate.date.timeIntervalSince1970+300) RefreshSession();
+            else api.Discord_Client_Connect(&client);
+            return;
+        }
         if (ready && !tokenBusy && !publishing && ValidSession(session) && now>=nextRefresh &&
             [session[@"expires"] doubleValue]<=NSDate.date.timeIntervalSince1970+300) RefreshSession();
         return;
@@ -367,7 +397,7 @@ void MMPDirectAuthorize(void) {
     if (attempted) { operation=@"A token exchange or connection was attempted; relaunch to retry"; return; }
     uint64_t appID=0;
     if (!MMPDirectValidID(AppID()) || !MMPParseAppID(AppID().UTF8String,&appID) || appID!=initializedID) { operation=@"Application ID changed; relaunch"; return; }
-    session=nil; restored=true; attempted=true; authPending=true; blocksRelay=YES; ++generation; ++authAttempts;
+    retryConnection=0; session=nil; restored=true; attempted=true; authPending=true; blocksRelay=YES; ++generation; ++authAttempts;
     SetConsent(YES);
     authStartedAt=NSProcessInfo.processInfo.systemUptime;
     authStartBackgroundPumps=backgroundPumps;
@@ -440,9 +470,10 @@ void MMPDirectPublishTest(void) {
 void MMPDirectEnableLive(void) {
     if ([NSUserDefaults.standardUserDefaults boolForKey:@"MMP2RelayEnabled"]) { operation=@"Disable VPS relay first"; return; }
     SetConsent(YES);
+    if (blocksRelay && !ready && !authPending && !tokenBusy && session) { StartLive(); return; }
     if (ready && blocksRelay) { if (disconnectAfterPublish) { SetConsent(NO); return; } if (!liveEnabled) StartLive(); return; }
     restored=false; nextRestore=0; MMPDirectAutoStart();
-    if (!blocksRelay) operation=@"Connect Discord if no remembered login is available";
+    if (!blocksRelay) { SetConsent(NO); operation=@"Connect Discord if no remembered login is available"; }
 }
 static double NumberOrNaN(id value) { return [value isKindOfClass:NSNumber.class] ? [value doubleValue] : NAN; }
 // Now Playing provides a local bitmap, not a public URL. A valid-looking
@@ -450,6 +481,8 @@ static double NumberOrNaN(id value) { return [value isKindOfClass:NSNumber.class
 // before sending it to Discord; no local image is uploaded.
 static NSString *artID, *artURL;
 static double artRetry;
+static BOOL smallArt, fallbackArt;
+static NSCache<NSString *,NSString *> *thumbnailCache;
 static NSURLSessionDataTask *artTask;
 static NSUInteger artGeneration;
 static NSString *ArtworkForTrack(id track) {
@@ -457,12 +490,18 @@ static NSString *ArtworkForTrack(id track) {
         [track rangeOfCharacterFromSet:[[NSCharacterSet characterSetWithCharactersInString:@"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-"] invertedSet]].location!=NSNotFound) {
         ++artGeneration; [artTask cancel]; artTask=nil; artID=nil; artURL=nil; artStatus=@"No valid candidate video ID"; return nil;
     }
-    if (![artID isEqualToString:track]) {
-        ++artGeneration; [artTask cancel]; artTask=nil; artID=[track copy]; artURL=nil; artRetry=0;
+    BOOL small=![NSUserDefaults.standardUserDefaults boolForKey:@"MMP5Artwork"] || [NSUserDefaults.standardUserDefaults boolForKey:@"MMP5Saver"];
+    NSString *cacheKey=[NSString stringWithFormat:@"%d-%@",(int)small,track];
+    if (!thumbnailCache) { thumbnailCache=[NSCache new]; thumbnailCache.countLimit=64; }
+    if (![artID isEqualToString:track] || small!=smallArt) {
+        smallArt=small; fallbackArt=NO;
+        ++artGeneration; [artTask cancel]; artTask=nil; artID=[track copy]; artURL=[thumbnailCache objectForKey:cacheKey]; artRetry=0;
+        if (artURL) artStatus=@"Cached thumbnail URL";
     }
     if (artURL || artTask || NSProcessInfo.processInfo.systemUptime<artRetry) return artURL;
     artRetry=NSProcessInfo.processInfo.systemUptime+120;
-    NSString *candidate=[NSString stringWithFormat:@"https://i.ytimg.com/vi/%@/hqdefault.jpg",artID];
+    BOOL large=!smallArt && !fallbackArt;
+    NSString *candidate=[NSString stringWithFormat:@"https://i.ytimg.com/vi/%@/%@.jpg",artID,large?@"maxresdefault":@"hqdefault"];
     NSString *requestedID=artID; NSUInteger requestGeneration=++artGeneration;
     static NSURLSession *network;
     if (!network) {
@@ -479,7 +518,8 @@ static NSString *ArtworkForTrack(id track) {
             NSHTTPURLResponse *http=[response isKindOfClass:NSHTTPURLResponse.class]?(NSHTTPURLResponse *)response:nil;
             UIImage *image=(!error && http.statusCode==200 && [response.URL.absoluteString isEqual:candidate] &&
                 [response.MIMEType hasPrefix:@"image/"] && data.length<=1024*1024)?[UIImage imageWithData:data]:nil;
-            if (image && image.size.width>=240 && image.size.height>=180) { artURL=candidate; artStatus=@"Public thumbnail verified; Discord display unverified"; }
+            if (image && image.size.width>=240 && image.size.height>=180) { artURL=candidate; [thumbnailCache setObject:candidate forKey:cacheKey]; artStatus=@"Public thumbnail verified; Discord display unverified"; }
+            else if (large) { fallbackArt=YES; artRetry=0; artStatus=@"Trying standard thumbnail"; }
             else artStatus=@"No usable public thumbnail";
         });
     }];
@@ -503,8 +543,14 @@ void MMPDirectTick(NSDictionary *snapshot) {
     if (album.length) description=[NSString stringWithFormat:@"%@ · %@",description,album];
     if (paused) description=[@"Paused · " stringByAppendingString:description];
     description=Field(description);
-    NSString *art=ArtworkForTrack(snapshot[@"track"]);
+    BOOL showArt=[NSUserDefaults.standardUserDefaults boolForKey:@"MMP5Artwork"];
+    BOOL listen=[NSUserDefaults.standardUserDefaults boolForKey:@"MMP5Listen"];
+    if (!showArt && !listen && artID) ResetArtwork();
+    NSString *verified=(showArt || listen)?ArtworkForTrack(snapshot[@"track"]):nil;
+    NSString *art=showArt?verified:nil;
+    NSString *link=(listen && verified.length)?[@"https://music.youtube.com/watch?v=" stringByAppendingString:artID]:nil;
     NSString *signature=[NSString stringWithFormat:@"%@\n%@\n%@\n%@\n%@",state,title,description,snapshot[@"track"]?:@"",art?:@""];
+    if (link) signature=[signature stringByAppendingFormat:@"\n%@",link];
     MMPPresenceTimes times={};
     if (playing) times=MMPPresenceTime(NSDate.date.timeIntervalSince1970,NumberOrNaN(snapshot[@"position"]),NumberOrNaN(snapshot[@"duration"]),NumberOrNaN(snapshot[@"rate"]));
     if ([lastSignature isEqualToString:signature] && !MMPPresenceTimeChanged(lastTimes,times)) return;
@@ -519,11 +565,18 @@ void MMPDirectTick(NSDictionary *snapshot) {
     if (art.length) {
         Discord_ActivityAssets assets={};
         api.Discord_ActivityAssets_Init(&assets);
-        Discord_String url=Borrow(art.UTF8String), tooltip=Borrow(title.UTF8String);
+        Discord_String url=Borrow(art.UTF8String);
         api.Discord_ActivityAssets_SetLargeImage(&assets,&url);
-        api.Discord_ActivityAssets_SetLargeText(&assets,&tooltip);
         api.Discord_Activity_SetAssets(&a,&assets);
         api.Discord_ActivityAssets_Drop(&assets);
+    }
+    if (link) {
+        Discord_ActivityButton button={};
+        api.Discord_ActivityButton_Init(&button);
+        api.Discord_ActivityButton_SetLabel(&button,Borrow("Listen on YouTube Music"));
+        api.Discord_ActivityButton_SetUrl(&button,Borrow(link.UTF8String));
+        api.Discord_Activity_AddButton(&a,&button);
+        api.Discord_ActivityButton_Drop(&button);
     }
     if (times.start_ms) {
         Discord_ActivityTimestamps t={};
@@ -550,7 +603,7 @@ void MMPDirectDisconnect(void) {
     if (publishing) { disconnectAfterPublish=true; clearAfterPublish=true; operation=@"Disconnect queued after pending update"; return; }
     if (ready) ClearActivity();
     bool abort=authPending;
-    ++generation; ready=false; authPending=false; tokenBusy=false; blocksRelay=NO; attempted=false; restored=true;
+    retryConnection=0; ++generation; ready=false; authPending=false; tokenBusy=false; blocksRelay=NO; attempted=false; restored=true;
     if (abort) api.Discord_Client_AbortAuthorize(&client);
     DropVerifier();
     api.Discord_Client_Disconnect(&client);

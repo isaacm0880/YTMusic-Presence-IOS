@@ -10,6 +10,8 @@ void MMPDirectInitialize(void);
 void MMPDirectAutoStart(void);
 void MMPDirectAuthorize(void);
 void MMPDirectPublishTest(void);
+BOOL MMPDirectRequested(void);
+NSString *MMPDirectSummary(void);
 BOOL MMPDirectLiveEnabled(void);
 void MMPDirectEnableLive(void);
 void MMPDirectTick(NSDictionary *snapshot);

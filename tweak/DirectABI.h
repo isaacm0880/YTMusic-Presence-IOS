@@ -13,6 +13,7 @@ MMP_OPAQUE(Discord_Client);
 MMP_OPAQUE(Discord_ClientResult);
 MMP_OPAQUE(Discord_Activity);
 MMP_OPAQUE(Discord_ActivityAssets);
+MMP_OPAQUE(Discord_ActivityButton);
 MMP_OPAQUE(Discord_ActivityTimestamps);
 MMP_OPAQUE(Discord_AuthorizationArgs);
 MMP_OPAQUE(Discord_AuthorizationCodeVerifier);
@@ -31,7 +32,7 @@ typedef void (*Discord_Client_AuthorizationCallback)(Discord_ClientResult *,Disc
 typedef void (*Discord_Client_TokenExchangeCallback)(Discord_ClientResult *,Discord_String,Discord_String,Discord_AuthorizationTokenType,int32_t,Discord_String,void *);
 typedef void (*Discord_Client_UpdateTokenCallback)(Discord_ClientResult *,void *);
 typedef void (*Discord_Client_UpdateRichPresenceCallback)(Discord_ClientResult *,void *);
-enum { Discord_Client_Status_Ready=3, Discord_ActivityTypes_Listening=2, Discord_AuthorizationTokenType_Bearer=1 };
+enum { Discord_Client_Status_Disconnected=0, Discord_Client_Status_Ready=3, Discord_ActivityTypes_Listening=2, Discord_AuthorizationTokenType_Bearer=1 };
 #endif
 // Function-pointer table, no hard linkage or embedded SDK.
 #define MMP_SDK_FUNCTIONS(X) \
@@ -76,6 +77,11 @@ enum { Discord_Client_Status_Ready=3, Discord_ActivityTypes_Listening=2, Discord
  X(void,Discord_ActivityTimestamps_SetStart,(Discord_ActivityTimestamps *,uint64_t)) \
  X(void,Discord_ActivityTimestamps_SetEnd,(Discord_ActivityTimestamps *,uint64_t)) \
  X(void,Discord_Activity_SetTimestamps,(Discord_Activity *,Discord_ActivityTimestamps *)) \
+ X(void,Discord_ActivityButton_Init,(Discord_ActivityButton *)) \
+ X(void,Discord_ActivityButton_Drop,(Discord_ActivityButton *)) \
+ X(void,Discord_ActivityButton_SetLabel,(Discord_ActivityButton *,Discord_String)) \
+ X(void,Discord_ActivityButton_SetUrl,(Discord_ActivityButton *,Discord_String)) \
+ X(void,Discord_Activity_AddButton,(Discord_Activity *,const Discord_ActivityButton *)) \
  X(void,Discord_ActivityAssets_Init,(Discord_ActivityAssets *)) \
  X(void,Discord_ActivityAssets_Drop,(Discord_ActivityAssets *)) \
  X(void,Discord_ActivityAssets_SetLargeImage,(Discord_ActivityAssets *,Discord_String *)) \
