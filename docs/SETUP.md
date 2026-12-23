@@ -1,0 +1,32 @@
+# YTMusic Presence 0.5.1 · iPhone setup
+
+This download contains YTMusicPresence.dylib, this guide and SHA256SUMS.txt. Discord's SDK is a separate dependency. No server is required.
+
+## Already using 0.4.2 or 0.5.0?
+
+Replace only YTMusicPresence.dylib in your existing guest tweak folder. Keep your working Discord SDK 1.11.25943 and its switch off. Close the guest completely and reopen it. Saved Discord login and sharing preferences are reused when accessible. Old relay settings are ignored.
+
+## Get the official runtime
+
+1. Sign in at https://discord.com/developers/applications on Wi-Fi. Open a developer application you manage. If you have none, follow Discord's team and application setup in its [C++ guide](https://docs.discord.com/developers/discord-social-sdk/getting-started/using-c%2B%2B). Portal access to SDK downloads is separate from authorizing your listening activity.
+2. In the application's sidebar open **Discord Social SDK → Getting Started** and find SDK downloads. Select **1.11.25943**. Choose the native C++ archive **DiscordSocialSdk-1.11.25943.zip**. Skip the Unity, Unreal and sample packages. This build checks the exact version. If it isn't available, don't substitute a different version.
+3. In Files, tap the ZIP to extract it. Find the **Release** copy of **discord_partner_sdk.xcframework** for iOS. If it is another ZIP, extract it too. Inside, follow this exact device path.
+
+    ios-arm64/discord_partner_sdk.framework/discord_partner_sdk
+
+4. Copy the extensionless file at the end of that path (about 7 MB) into a separate folder and rename the copy **discord_partner_sdk.dylib**. Avoid the simulator folder, headers, Info.plist and the framework directory itself. If Files won't open a bundle, use an archive manager that lets you browse its contents.
+
+## Install in LiveContainer
+
+1. Extract the presence download. In LiveContainer → Tweaks, create or open a dedicated folder assigned to the YouTube Music guest. For a shared guest, use its shared tweak location. Avoid the global folder.
+2. Import both dylibs into that same folder. Remove duplicate older copies of the presence tweak. Sign the folder if required by your LiveContainer setup.
+3. Leave **YTMusicPresence.dylib ON** and turn **discord_partner_sdk.dylib OFF**. Keep the SDK file installed. This prevents premature injection. The presence tweak loads it after the Swift runtime is ready.
+4. Fully close and reopen the guest. Tap your YouTube Music profile picture → **Discord Presence** (or the fallback **Presence** button). Turn on **Share on Discord** and authorize your own Discord account. If YTMusicUltimate shows “Workaround activated”, dismiss it, wait for the failed login to finish and retry once.
+5. Play a song and check Discord. The built-in application ID is 1584941315244957759. Leave it unchanged for normal use. Never enter passwords, client secrets or tokens into the tweak.
+
+## Controls and troubleshooting
+
+- Sharing sends song metadata and timing to Discord. Artwork and the optional Listen button use public YouTube thumbnail checks. A link can reveal an unlisted video ID. Turn both off to skip thumbnail requests.
+- Turn off Share on Discord to stop updates and request a clear. Advanced settings and diagnostics → Discord account and application → Disconnect / forget login removes the saved local Discord login.
+- For a missing SDK, check the exact filename, folder, architecture and version. If the Swift CoreMedia alert appears, check for another enabled SDK copy. If signing fails, sign the folder with both toggles on, then turn the SDK off before opening the guest.
+- For other failures, check Advanced settings and diagnostics. Redact personal information, paths and listening details before posting reports. Never share OAuth codes or credentials.

@@ -5,7 +5,7 @@ extern "C" {
 #endif
 BOOL MMPDirectValidID(NSString *value);
 NSString *MMPDirectReport(void);
-BOOL MMPDirectBlocksRelay(void);
+BOOL MMPDirectSessionActive(void);
 void MMPDirectInitialize(void);
 void MMPDirectAutoStart(void);
 void MMPDirectAuthorize(void);

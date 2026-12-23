@@ -2,80 +2,14 @@
 #import <UIKit/UIKit.h>
 #import <MediaPlayer/MediaPlayer.h>
 #import <math.h>
-#import <Security/Security.h>
 #import <mach/mach_time.h>
 #import <objc/runtime.h>
 #import "PlaybackClock.h"
 #import "DirectSDK.h"
 
-// Optional relay transport; direct SDK test is explicit and isolated from live music.
-static NSString * const EndpointKey = @"MMP2RelayEndpoint";
-static NSString * const EnabledKey = @"MMP2RelayEnabled";
-static NSString * const Service = @"uk.sac.ytmusicpresence.v2";
-static BOOL inFlight = NO;
-static BOOL activeSent = NO;
 static NSString * const HidePausedKey = @"MMP2HidePaused";
-static NSString *relayStatus = @"Local mode";
 static NSUInteger foregroundSamples, backgroundSamples;
 static NSDate *lastBackgroundSample;
-static NSTimeInterval lastRelayAttempt;
-
-static NSMutableDictionary *KeyQuery(void) {
-    return [@{(__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
-              (__bridge id)kSecAttrService: Service,
-              (__bridge id)kSecAttrAccount: @"relay-write-key"} mutableCopy];
-}
-static NSString *ReadKey(void) {
-    NSMutableDictionary *q = KeyQuery();
-    q[(__bridge id)kSecReturnData] = @YES;
-    CFTypeRef raw = NULL;
-    if (SecItemCopyMatching((__bridge CFDictionaryRef)q, &raw) != errSecSuccess) return nil;
-    return [[NSString alloc] initWithData:CFBridgingRelease(raw) encoding:NSUTF8StringEncoding];
-}
-static BOOL SaveKey(NSString *key) {
-    NSMutableDictionary *q = KeyQuery();
-    NSData *data = [key dataUsingEncoding:NSUTF8StringEncoding];
-    NSDictionary *change = @{(__bridge id)kSecValueData: data};
-    OSStatus status = SecItemUpdate((__bridge CFDictionaryRef)q, (__bridge CFDictionaryRef)change);
-    if (status == errSecItemNotFound) {
-        [q addEntriesFromDictionary:change];
-        q[(__bridge id)kSecAttrAccessible] = (__bridge id)kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly;
-        status = SecItemAdd((__bridge CFDictionaryRef)q, NULL);
-    }
-    return status == errSecSuccess;
-}
-static NSURL *ValidatedEndpoint(NSString *input) {
-    NSURLComponents *c = [NSURLComponents componentsWithString:input ?: @""];
-    if (![c.scheme.lowercaseString isEqualToString:@"https"] || !c.host.length || c.user || c.password ||
-        c.query || c.fragment || (c.path.length && ![c.path isEqualToString:@"/"])) return nil;
-    c.path = @"/v1/playback";
-    return c.URL;
-}
-
-@interface MMPNoRedirect : NSObject <NSURLSessionTaskDelegate>
-@end
-@implementation MMPNoRedirect
-- (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task
-    willPerformHTTPRedirection:(NSHTTPURLResponse *)response newRequest:(NSURLRequest *)request
-    completionHandler:(void (^)(NSURLRequest *))completionHandler {
-    completionHandler(nil);
-}
-@end
-
-static NSURLSession *RelaySession(void) {
-    static NSURLSession *session;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        NSURLSessionConfiguration *config = [NSURLSessionConfiguration ephemeralSessionConfiguration];
-        config.timeoutIntervalForRequest = 8;
-        config.timeoutIntervalForResource = 12;
-        config.HTTPCookieStorage = nil;
-        config.URLCredentialStorage = nil;
-        session = [NSURLSession sessionWithConfiguration:config delegate:[MMPNoRedirect new] delegateQueue:nil];
-    });
-    return session;
-}
-
 static NSString *TextField(id value) {
     if (![value isKindOfClass:NSString.class]) return @"";
     NSString *s = value;
@@ -93,7 +27,7 @@ static NSNumber *Timing(id value, double max) {
     return isfinite(n) && n >= 0 && n <= max ? @(n) : nil;
 }
 
-// Single shared clock for preview and relay; all access is on the main queue.
+// Single shared clock for preview and Discord; all access is on the main queue.
 static MMPClock playbackClock;
 static NSString *clockTrack;
 static double ClockNow(void) {
@@ -132,31 +66,7 @@ static NSDictionary *Snapshot(void) {
 }
 
 // Call exclusively on the main queue; no overlapping requests or automatic redirects.
-static void Send(NSDictionary *body, NSURL *url, NSString *key) {
-    if (inFlight || !url || !key.length) return;
-    NSData *data = [NSJSONSerialization dataWithJSONObject:body options:0 error:NULL];
-    if (!data) return;
-    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url];
-    req.HTTPMethod = @"POST";
-    [req setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
-    [req setValue:[@"Bearer " stringByAppendingString:key] forHTTPHeaderField:@"Authorization"];
-    req.HTTPBody = data;
-    inFlight = YES;
-    relayStatus = @"Sending to relay";
-    // A failed or lost response may still have stored metadata; arrange a later clear.
-    if (![body[@"state"] isEqual:@"stopped"]) activeSent = YES;
-    [[RelaySession() dataTaskWithRequest:req completionHandler:^(NSData *responseData, NSURLResponse *response, NSError *error) {
-        dispatch_async(dispatch_get_main_queue(), ^{
-            inFlight = NO;
-            NSInteger status = [response isKindOfClass:NSHTTPURLResponse.class] ? [(NSHTTPURLResponse *)response statusCode] : 0;
-            relayStatus = error ? @"Relay request failed" : [NSString stringWithFormat:@"Relay HTTP %ld (Discord disabled)", (long)status];
-            if (!error && status >= 200 && status < 300 && [body[@"state"] isEqual:@"stopped"]) activeSent = NO;
-        });
-    }] resume];
-}
-
 static void Tick(void) {
-    NSUserDefaults *prefs = NSUserDefaults.standardUserDefaults;
     if (UIApplication.sharedApplication.applicationState == UIApplicationStateBackground) {
         backgroundSamples++;
         lastBackgroundSample = NSDate.date;
@@ -170,16 +80,6 @@ static void Tick(void) {
         if (track.length) direct[@"track"]=track; // Candidate YouTube video ID for artwork; validated by the direct adapter.
         MMPDirectTick(direct);
     } else MMPDirectTick(nil);
-    if (![prefs boolForKey:EnabledKey]) return;
-    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
-    if (inFlight || (lastRelayAttempt > 0 && now - lastRelayAttempt < 15)) return;
-    NSURL *url = ValidatedEndpoint([prefs stringForKey:EndpointKey]);
-    NSString *key = ReadKey();
-    if (!url || !key.length) { relayStatus = @"Relay configuration unavailable"; return; }
-    NSDictionary *body = Snapshot();
-    if ([body[@"state"] isEqual:@"stopped"] && !activeSent) return;
-    lastRelayAttempt = now;
-    Send(body, url, key);
 }
 
 static NSString *MMPString(id value) {
@@ -206,7 +106,7 @@ static NSString *MMPReport(NSDictionary *info) {
         return [[a description] compare:[b description]];
     }];
     NSString *base = [NSString stringWithFormat:
-        @"YTMusic Discord Presence 0.5.0\n"
+        @"YTMusic Discord Presence 0.5.1\n"
          "Mode: %@\n"
          "Sample: %@\n"
          "iOS: %@\n"
@@ -224,7 +124,7 @@ static NSString *MMPReport(NSDictionary *info) {
          "External content ID: %@\n"
          "Metadata keys: %@\nBackground timer samples: %lu\nForeground timer samples: %lu\nLast background sample: %@\n\n"
          "Estimated position follows the raw Now Playing anchor and playback rate; buffering and missed events may cause drift. External content ID is a candidate video ID; a thumbnail check does not prove track identity.",
-        [NSUserDefaults.standardUserDefaults boolForKey:EnabledKey] ? relayStatus : (MMPDirectBlocksRelay() ? (MMPDirectLiveEnabled() ? @"Direct Discord live music" : @"Direct Discord test session") : @"Local preview (no track sharing)"), NSDate.date, UIDevice.currentDevice.systemVersion, NSBundle.mainBundle.bundleIdentifier ?: @"Unknown",
+        MMPDirectLiveEnabled() ? @"Direct Discord live music" : @"Local preview (no track sharing)", NSDate.date, UIDevice.currentDevice.systemVersion, NSBundle.mainBundle.bundleIdentifier ?: @"Unknown",
         [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"Unknown",
         state, MMPString(info[MPMediaItemPropertyTitle]), MMPString(info[MPMediaItemPropertyArtist]),
         MMPString(info[MPMediaItemPropertyAlbumTitle]), MMPNumber(ClockPosition(info)), MMPNumber(info[MPNowPlayingInfoPropertyElapsedPlaybackTime]),
@@ -249,9 +149,7 @@ static NSString *MMTime(NSNumber *v) {
 @property(nonatomic,strong) UILabel *statusLabel;
 @property(nonatomic,strong) UIImageView *art;
 @property(nonatomic,strong) UIProgressView *progress;
-@property(nonatomic,strong) UISwitch *relaySwitch;
 @property(nonatomic,strong) UISwitch *pauseSwitch;
-@property(nonatomic,strong) UIButton *configureButton;
 @property(nonatomic,copy) NSString *artIdentifier;
 @end
 @implementation MMPPreviewController
@@ -283,11 +181,7 @@ static NSString *MMTime(NSNumber *v) {
     self.progress = [UIProgressView new]; self.progress.progressTintColor = UIColor.systemGreenColor;
     self.progressLabel = [self label:@"" size:13 bold:NO];
     self.statusLabel = [self label:@"Local preview" size:13 bold:NO];
-    self.relaySwitch = [UISwitch new]; [self.relaySwitch addTarget:self action:@selector(relayChanged) forControlEvents:UIControlEventValueChanged];
     self.pauseSwitch = [UISwitch new]; [self.pauseSwitch addTarget:self action:@selector(pauseChanged) forControlEvents:UIControlEventValueChanged];
-    self.configureButton = [UIButton buttonWithType:UIButtonTypeSystem];
-    [self.configureButton setTitle:@"Configure HTTPS relay" forState:UIControlStateNormal];
-    [self.configureButton addTarget:self action:@selector(configure) forControlEvents:UIControlEventTouchUpInside];
     self.sharing=[UISwitch new];
     [self.sharing addTarget:self action:@selector(changeSharing) forControlEvents:UIControlEventValueChanged];
     self.artworkToggle=[UISwitch new]; self.listen=[UISwitch new]; self.saver=[UISwitch new];
@@ -307,7 +201,7 @@ static NSString *MMTime(NSNumber *v) {
     self.report.backgroundColor=UIColor.secondarySystemBackgroundColor; self.report.layer.cornerRadius=10;
     [self.report.heightAnchor constraintEqualToConstant:300].active=YES;
     self.advanced=[[UIStackView alloc] initWithArrangedSubviews:@[account,
-        [self switchRow:@"VPS relay (storage only)" toggle:self.relaySwitch], self.configureButton,copy,self.report]];
+        copy,self.report]];
     self.advanced.axis=UILayoutConstraintAxisVertical; self.advanced.spacing=12; self.advanced.hidden=YES;
     UILabel *privacy=[self label:@"Shares song, artist, album and timing. Login is saved in Keychain and sharing resumes on launch." size:13 bold:NO];
     privacy.numberOfLines=0;
@@ -354,14 +248,12 @@ static NSString *MMTime(NSNumber *v) {
         self.artIdentifier = identity;
         self.art.image = [artwork isKindOfClass:MPMediaItemArtwork.class] ? [artwork imageWithSize:CGSizeMake(168,168)] : nil;
     }
-    self.relaySwitch.on = [prefs boolForKey:EnabledKey]; self.pauseSwitch.on = [prefs boolForKey:HidePausedKey];
-    self.configureButton.enabled = !self.relaySwitch.on;
-    self.sharing.on=MMPDirectRequested(); self.sharing.enabled=!self.relaySwitch.on;
+    self.pauseSwitch.on = [prefs boolForKey:HidePausedKey];
+    self.sharing.on=MMPDirectRequested();
     self.artworkToggle.on=[prefs boolForKey:@"MMP5Artwork"]; self.listen.on=[prefs boolForKey:@"MMP5Listen"];
     self.saver.on=[prefs boolForKey:@"MMP5Saver"]; self.saver.enabled=self.artworkToggle.on;
-    self.statusLabel.text=self.relaySwitch.on ? relayStatus : MMPDirectSummary();
+    self.statusLabel.text=MMPDirectSummary();
     self.statusLabel.numberOfLines=0;
-    self.relaySwitch.enabled = !MMPDirectBlocksRelay();
     if (self.advanced.hidden) return;
     CGPoint offset = self.report.contentOffset; self.report.text = MMPReport(info); [self.report setContentOffset:offset animated:NO];
 }
@@ -381,50 +273,14 @@ static NSString *MMTime(NSNumber *v) {
     if (!self.sharing.on) MMPDirectClear();
     else {
         MMPDirectEnableLive();
-        if (!MMPDirectBlocksRelay()) MMPDirectAuthorize();
+        if (!MMPDirectSessionActive()) MMPDirectAuthorize();
     }
     [self refresh];
 }
 - (void)pauseChanged { [NSUserDefaults.standardUserDefaults setBool:self.pauseSwitch.on forKey:HidePausedKey]; }
-- (void)relayChanged {
-    NSUserDefaults *prefs = NSUserDefaults.standardUserDefaults;
-    if (self.relaySwitch.on) {
-        if (MMPDirectBlocksRelay()) { self.relaySwitch.on=NO; return; }
-        if (!ValidatedEndpoint([prefs stringForKey:EndpointKey]) || !ReadKey().length) {
-            self.relaySwitch.on = NO; [self configure]; return;
-        }
-        [prefs setBool:YES forKey:EnabledKey]; lastRelayAttempt = 0; Tick();
-    } else {
-        [prefs setBool:NO forKey:EnabledKey];
-        if (activeSent) Send(@{@"state":@"stopped"}, ValidatedEndpoint([prefs stringForKey:EndpointKey]),ReadKey());
-        relayStatus = @"Local mode";
-    }
-    [self refresh];
-}
-- (void)configure {
-    NSUserDefaults *prefs = NSUserDefaults.standardUserDefaults;
-    if ([prefs boolForKey:EnabledKey]) return;
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"HTTPS relay" message:@"Save a private relay origin and write key. Saving does not enable network sharing." preferredStyle:UIAlertControllerStyleAlert];
-    [alert addTextFieldWithConfigurationHandler:^(UITextField *f){ f.placeholder=@"https://presence.example.com"; f.text=[prefs stringForKey:EndpointKey]; f.keyboardType=UIKeyboardTypeURL; f.autocapitalizationType=UITextAutocapitalizationTypeNone; f.autocorrectionType=UITextAutocorrectionTypeNo; }];
-    [alert addTextFieldWithConfigurationHandler:^(UITextField *f){ f.placeholder=@"Write key (32+ characters)"; f.secureTextEntry=YES; f.autocapitalizationType=UITextAutocapitalizationTypeNone; f.autocorrectionType=UITextAutocorrectionTypeNo; }];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Forget" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a){ [prefs removeObjectForKey:EndpointKey]; SecItemDelete((__bridge CFDictionaryRef)KeyQuery()); }]];
-    __weak UIAlertController *weakAlert = alert; __weak MMPPreviewController *weakSelf = self;
-    [alert addAction:[UIAlertAction actionWithTitle:@"Save" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){
-        NSString *server=weakAlert.textFields.firstObject.text, *key=weakAlert.textFields.lastObject.text;
-        if (!ValidatedEndpoint(server) || key.length < 32 || ![key canBeConvertedToEncoding:NSASCIIStringEncoding] || [key rangeOfCharacterFromSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].location!=NSNotFound || !SaveKey(key)) {
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(0.5*NSEC_PER_SEC)),dispatch_get_main_queue(),^{
-                UIAlertController *e=[UIAlertController alertControllerWithTitle:@"Not saved" message:@"Check HTTPS origin, key length and Keychain access." preferredStyle:UIAlertControllerStyleAlert];
-                [e addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]]; [weakSelf presentViewController:e animated:YES completion:nil];
-            }); return;
-        }
-        [prefs setObject:server forKey:EndpointKey]; [weakSelf refresh];
-    }]];
-    [self presentViewController:alert animated:YES completion:nil];
-}
 - (void)directMenu {
     UIAlertController *alert=[UIAlertController alertControllerWithTitle:@"Discord account"
-        message:@"No VPS required. Connect & enable shares song, artist, album, timing and available YouTube thumbnails. Login is saved in Keychain; sharing resumes automatically until stopped or disconnected." preferredStyle:UIAlertControllerStyleAlert];
+        message:@"Connect & enable shares song, artist, album, timing and available YouTube thumbnails. Login is saved in Keychain; sharing resumes automatically until stopped or disconnected." preferredStyle:UIAlertControllerStyleAlert];
     __weak MMPPreviewController *weakSelf=self;
     [alert addAction:[UIAlertAction actionWithTitle:@"Set application ID" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
         (void)a; [weakSelf directConfigure];
@@ -450,7 +306,7 @@ static NSString *MMTime(NSNumber *v) {
         (void)a; NSString *v=weakAlert.textFields.firstObject.text;
         if (MMPDirectValidID(v)) {
             if (![v isEqualToString:[NSUserDefaults.standardUserDefaults stringForKey:@"MMP3DiscordApplicationID"]]) {
-                if (MMPDirectBlocksRelay()) { [weakSelf refresh]; return; }
+                if (MMPDirectSessionActive()) { [weakSelf refresh]; return; }
                 MMPDirectDisconnect();
             }
             [NSUserDefaults.standardUserDefaults setObject:v forKey:@"MMP3DiscordApplicationID"];
@@ -476,11 +332,11 @@ static void MMPStage(NSString *stage) {
         if (!MMPStages) MMPStages = [NSMutableArray new];
         if ([MMPStages containsObject:stage]) return;
         [MMPStages addObject:stage];
-        NSLog(@"[YTMusicPresence 0.5.0] %@", stage);
+        NSLog(@"[YTMusicPresence 0.5.1] %@", stage);
         NSURL *docs = [[NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask] firstObject];
         if (!docs) return;
         NSURL *path = [docs URLByAppendingPathComponent:@"YTMusicPresence-launch.txt"];
-        NSString *report = [NSString stringWithFormat:@"YTMusicPresence 0.5.0\n%@\n%@\n", NSDate.date, [MMPStages componentsJoinedByString:@"\n"]];
+        NSString *report = [NSString stringWithFormat:@"YTMusicPresence 0.5.1\n%@\n%@\n", NSDate.date, [MMPStages componentsJoinedByString:@"\n"]];
         [report writeToURL:path atomically:YES encoding:NSUTF8StringEncoding error:NULL];
     }
 }
@@ -668,7 +524,7 @@ static BOOL MMPInstallMenuHook(void) {
 
 static MMPDebugLauncher *launcher;
 __attribute__((constructor)) static void MMPStart(void) {
-    NSLog(@"[YTMusicPresence 0.5.0] Dylib constructor ran");
+    NSLog(@"[YTMusicPresence 0.5.1] Dylib constructor ran");
     dispatch_async(dispatch_get_main_queue(), ^{
         [NSUserDefaults.standardUserDefaults registerDefaults:@{HidePausedKey:@YES, @"MMP3DiscordApplicationID":@"1584941315244957759", @"MMP5Artwork":@YES, @"MMP5Saver":@YES}];
         launcher = [MMPDebugLauncher new];

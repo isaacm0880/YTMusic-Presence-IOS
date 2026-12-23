@@ -20,7 +20,7 @@ static NSTimeInterval authStartedAt;
 static NSUInteger authStartBackgroundPumps, authAttempts;
 static NSUInteger foregroundPumps, backgroundPumps;
 static NSDate *lastBackgroundPump;
-static BOOL blocksRelay;
+static BOOL sessionActive;
 static BOOL liveEnabled;
 static NSUInteger liveAcknowledged, liveFailures;
 static NSString *liveStatus = @"Off";
@@ -66,7 +66,7 @@ NSString *MMPDirectReport(void) {
         [[NSBundle.mainBundle objectForInfoDictionaryKey:@"LSApplicationQueriesSchemes"] containsObject:@"discord"] ? @"Yes" : @"No",
         status, operation, lastResult, liveStatus, WantsLive()?@"Yes":@"No", keychainStatus, artStatus, (unsigned long)liveAcknowledged, (unsigned long)liveFailures, (unsigned long)authAttempts, authTiming, (unsigned long)foregroundPumps, (unsigned long)backgroundPumps, lastBackgroundPump ?: @"none"];
 }
-BOOL MMPDirectBlocksRelay(void) { return blocksRelay; }
+BOOL MMPDirectSessionActive(void) { return sessionActive; }
 BOOL MMPDirectLiveEnabled(void) { return liveEnabled; }
 
 // SDK session and callbacks are driven on the main thread. Credentials only in Keychain.
@@ -89,8 +89,8 @@ static unsigned reconnects;
 BOOL MMPDirectRequested(void) { return WantsLive(); }
 NSString *MMPDirectSummary(void) {
     if (authPending) return @"Waiting for Discord approval";
-    if (!WantsLive()) return !blocksRelay && ![operation isEqual:@"None"] ? operation : @"Sharing off";
-    if (!blocksRelay) return operation;
+    if (!WantsLive()) return !sessionActive && ![operation isEqual:@"None"] ? operation : @"Sharing off";
+    if (!sessionActive) return operation;
     if (retryConnection) return @"Offline · waiting to reconnect";
     if (!ready) return @"Connecting to Discord…";
     if ([keychainStatus containsString:@"failed"] || [keychainStatus containsString:@"No usable"]) return keychainStatus;
@@ -204,7 +204,7 @@ static void *OpenSDK(void) {
         const char *err=dlerror();
         loaderStatus=err ? [NSString stringWithUTF8String:err] : @"dlopen failed";
     }
-    if (!found) loaderStatus=@"SDK missing; import beside presence tweak, then disable SDK auto-injection";
+    if (!found) loaderStatus=@"Install Discord Social SDK 1.11.25943 beside the tweak. See SETUP.md, then turn off the SDK switch.";
     return NULL;
 }
 static BOOL BindSDK(void) {
@@ -261,14 +261,14 @@ static bool ResultOK(Discord_ClientResult *r,NSString *stage,bool current) {
 static void ReleaseString(Discord_String s) { if (s.ptr) api.Discord_Free(s.ptr); }
 static void FreeNoop(void *p) { (void)p; }
 static void *Context(void) { return reinterpret_cast<void *>(generation); }
-static bool IsCurrent(void *p) { return reinterpret_cast<uintptr_t>(p)==generation && blocksRelay; }
+static bool IsCurrent(void *p) { return reinterpret_cast<uintptr_t>(p)==generation && sessionActive; }
 static void StatusChanged(Discord_Client_Status s,Discord_Client_Error e,int32_t detail,void *p) {
     (void)p;
     bool wasReady=ready;
-    ready=blocksRelay && s==Discord_Client_Status_Ready;
+    ready=sessionActive && s==Discord_Client_Status_Ready;
     if (ready) reconnects=0;
     retryConnection=0;
-    if (s==Discord_Client_Status_Disconnected && blocksRelay && ValidSession(session) && !authPending && !tokenBusy) {
+    if (s==Discord_Client_Status_Disconnected && sessionActive && ValidSession(session) && !authPending && !tokenBusy) {
         retryConnection=NSProcessInfo.processInfo.systemUptime+MIN(120u,5u << MIN(reconnects,5u));
         ++reconnects;
     }
@@ -289,7 +289,7 @@ void MMPDirectInitialize(void) {
     uint64_t appID=0;
     if (!MMPDirectValidID(AppID()) || !MMPParseAppID(AppID().UTF8String,&appID)) { operation=@"Configure a valid application ID first"; return; }
     if (initialized) { operation=appID==initializedID ? @"SDK already initialized" : @"Relaunch to change application ID"; return; }
-    if (!BindSDK()) { status=@"SDK unavailable"; operation=@"Load failed; see Loader diagnostic"; return; }
+    if (!BindSDK()) { status=@"SDK unavailable"; operation=loaderStatus; return; }
     api.Discord_Client_Init(&client);
     if (!client.opaque) { status=@"SDK client initialization failed"; return; }
     initialized=true; initializedID=appID;
@@ -302,7 +302,7 @@ static void TokenApplied(Discord_ClientResult *r,void *ctx) {
     bool ok=ResultOK(r,@"Token update",IsCurrent(ctx));
     if (!IsCurrent(ctx)) return;
     tokenBusy=false;
-    if (!ok) { SetConsent(NO); operation=@"SDK rejected token; reconnect manually"; liveEnabled=NO; liveStatus=@"Needs login"; blocksRelay=NO; attempted=false; ready=false; api.Discord_Client_Disconnect(&client); return; }
+    if (!ok) { SetConsent(NO); operation=@"SDK rejected token; reconnect manually"; liveEnabled=NO; liveStatus=@"Needs login"; sessionActive=NO; attempted=false; ready=false; api.Discord_Client_Disconnect(&client); return; }
     if (WantsLive() && !liveEnabled) StartLive();
     if (!ready) { operation=@"Connecting to Discord"; api.Discord_Client_Connect(&client); }
     else operation=@"Discord login refreshed";
@@ -320,7 +320,7 @@ static void TokenReceived(Discord_ClientResult *r,Discord_String access,Discord_
                 ReleaseString(access); ReleaseString(refresh); ReleaseString(scopes); return;
             }
             SetConsent(NO); tokenBusy=false; operation=@"OAuth exchange / refresh failed; connect again";
-            liveEnabled=NO; liveStatus=@"Needs login"; blocksRelay=NO; attempted=false;
+            liveEnabled=NO; liveStatus=@"Needs login"; sessionActive=NO; attempted=false;
             ready=false; api.Discord_Client_Disconnect(&client);
         } else {
             session=@{@"access":a,@"refresh":f?:@"",@"expires":@(NSDate.date.timeIntervalSince1970+expires)};
@@ -338,9 +338,9 @@ static void RefreshSession(void) {
     api.Discord_Client_RefreshToken(&client,initializedID,Borrow([session[@"refresh"] UTF8String]),TokenReceived,FreeNoop,Context());
 }
 void MMPDirectAutoStart(void) {
-    if (!WantsLive() || [NSUserDefaults.standardUserDefaults boolForKey:@"MMP2RelayEnabled"] || !MMPDirectValidID(AppID())) return;
+    if (!WantsLive() || !MMPDirectValidID(AppID())) return;
     double now=NSProcessInfo.processInfo.systemUptime;
-    if (blocksRelay) {
+    if (sessionActive) {
         if (retryConnection && now>=retryConnection && !tokenBusy && ValidSession(session)) {
             retryConnection=0;
             if ([session[@"expires"] doubleValue]<=NSDate.date.timeIntervalSince1970+300) RefreshSession();
@@ -358,7 +358,7 @@ void MMPDirectAutoStart(void) {
     MMPDirectInitialize();
     uint64_t idValue=0;
     if (!initialized || !MMPParseAppID(AppID().UTF8String,&idValue) || idValue!=initializedID) return;
-    restored=true; attempted=true; blocksRelay=YES; ++generation;
+    restored=true; attempted=true; sessionActive=YES; ++generation;
     if ([session[@"expires"] doubleValue]<=NSDate.date.timeIntervalSince1970+300) RefreshSession();
     else {
         tokenBusy=true; operation=@"Restoring remembered Discord login";
@@ -375,7 +375,7 @@ static void AuthorizationReceived(Discord_ClientResult *r,Discord_String code,Di
         if (!ok || !code.ptr || !code.size || !redirect.ptr || !redirect.size || !verifierValid) {
             // No token exchange was started. Let the user retry with a new PKCE verifier
             // after dismissing any host app sign-in workaround; no automatic retry.
-            operation=@"Authorization failed or cancelled; you may retry"; blocksRelay=NO;
+            operation=@"Authorization failed or cancelled; you may retry"; sessionActive=NO;
             attempted=false; SetConsent(NO);
         } else {
             Discord_String secret={};
@@ -390,14 +390,13 @@ static void AuthorizationReceived(Discord_ClientResult *r,Discord_String code,Di
     ReleaseString(code); ReleaseString(redirect);
 }
 void MMPDirectAuthorize(void) {
-    if ([NSUserDefaults.standardUserDefaults boolForKey:@"MMP2RelayEnabled"]) { operation=@"Disable VPS relay first"; return; }
     if (!initialized) MMPDirectInitialize();
     if (!initialized) return;
-    if (authPending || blocksRelay || publishing) { operation=@"Authorization or connection already active"; return; }
+    if (authPending || sessionActive || publishing) { operation=@"Authorization or connection already active"; return; }
     if (attempted) { operation=@"A token exchange or connection was attempted; relaunch to retry"; return; }
     uint64_t appID=0;
     if (!MMPDirectValidID(AppID()) || !MMPParseAppID(AppID().UTF8String,&appID) || appID!=initializedID) { operation=@"Application ID changed; relaunch"; return; }
-    retryConnection=0; session=nil; restored=true; attempted=true; authPending=true; blocksRelay=YES; ++generation; ++authAttempts;
+    retryConnection=0; session=nil; restored=true; attempted=true; authPending=true; sessionActive=YES; ++generation; ++authAttempts;
     SetConsent(YES);
     authStartedAt=NSProcessInfo.processInfo.systemUptime;
     authStartBackgroundPumps=backgroundPumps;
@@ -406,7 +405,7 @@ void MMPDirectAuthorize(void) {
     Discord_AuthorizationArgs args={}; Discord_AuthorizationCodeChallenge challenge={}; Discord_String scopes={};
     api.Discord_Client_CreateAuthorizationCodeVerifier(&client,&verifier);
     verifierValid=verifier.opaque!=NULL;
-    if (!verifierValid) { authPending=false; blocksRelay=NO; attempted=false; SetConsent(NO); operation=@"SDK PKCE verifier creation failed"; return; }
+    if (!verifierValid) { authPending=false; sessionActive=NO; attempted=false; SetConsent(NO); operation=@"SDK PKCE verifier creation failed"; return; }
     api.Discord_AuthorizationCodeVerifier_Challenge(&verifier,&challenge);
     api.Discord_Client_GetDefaultPresenceScopes(&scopes);
     api.Discord_AuthorizationArgs_Init(&args);
@@ -456,7 +455,7 @@ static void Published(Discord_ClientResult *r,void *ctx) {
 }
 void MMPDirectPublishTest(void) {
     if (liveEnabled) { operation=@"Stop live music sharing before test"; return; }
-    if (!ready || !blocksRelay || publishing || tokenBusy) { operation=@"Not ready or update pending"; return; }
+    if (!ready || !sessionActive || publishing || tokenBusy) { operation=@"Not ready or update pending"; return; }
     Discord_Activity a={};
     api.Discord_Activity_Init(&a);
     api.Discord_Activity_SetType(&a,Discord_ActivityTypes_Listening);
@@ -468,12 +467,11 @@ void MMPDirectPublishTest(void) {
     api.Discord_Activity_Drop(&a);
 }
 void MMPDirectEnableLive(void) {
-    if ([NSUserDefaults.standardUserDefaults boolForKey:@"MMP2RelayEnabled"]) { operation=@"Disable VPS relay first"; return; }
     SetConsent(YES);
-    if (blocksRelay && !ready && !authPending && !tokenBusy && session) { StartLive(); return; }
-    if (ready && blocksRelay) { if (disconnectAfterPublish) { SetConsent(NO); return; } if (!liveEnabled) StartLive(); return; }
+    if (sessionActive && !ready && !authPending && !tokenBusy && session) { StartLive(); return; }
+    if (ready && sessionActive) { if (disconnectAfterPublish) { SetConsent(NO); return; } if (!liveEnabled) StartLive(); return; }
     restored=false; nextRestore=0; MMPDirectAutoStart();
-    if (!blocksRelay) { SetConsent(NO); operation=@"Connect Discord if no remembered login is available"; }
+    if (!sessionActive) { SetConsent(NO); operation=@"Connect Discord if no remembered login is available"; }
 }
 static double NumberOrNaN(id value) { return [value isKindOfClass:NSNumber.class] ? [value doubleValue] : NAN; }
 // Now Playing provides a local bitmap, not a public URL. A valid-looking
@@ -528,7 +526,7 @@ static NSString *ArtworkForTrack(id track) {
 }
 static void ResetArtwork(void) { ++artGeneration; [artTask cancel]; artTask=nil; artID=nil; artURL=nil; artStatus=@"No artwork requested"; }
 void MMPDirectTick(NSDictionary *snapshot) {
-    if (!ready || !blocksRelay || publishing || tokenBusy) return;
+    if (!ready || !sessionActive || publishing || tokenBusy) return;
     if (clearOnReady) ClearActivity();
     if (!liveEnabled) return;
     NSString *state=snapshot[@"state"], *title=Field(snapshot[@"title"]);
@@ -603,7 +601,7 @@ void MMPDirectDisconnect(void) {
     if (publishing) { disconnectAfterPublish=true; clearAfterPublish=true; operation=@"Disconnect queued after pending update"; return; }
     if (ready) ClearActivity();
     bool abort=authPending;
-    retryConnection=0; ++generation; ready=false; authPending=false; tokenBusy=false; blocksRelay=NO; attempted=false; restored=true;
+    retryConnection=0; ++generation; ready=false; authPending=false; tokenBusy=false; sessionActive=NO; attempted=false; restored=true;
     if (abort) api.Discord_Client_AbortAuthorize(&client);
     DropVerifier();
     api.Discord_Client_Disconnect(&client);

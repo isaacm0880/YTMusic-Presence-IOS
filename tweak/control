@@ -1,8 +1,8 @@
 Package: uk.sac.maxmusicpresence
 Name: MaxMusic Presence
-Version: 0.1.0
+Version: 0.5.1
 Architecture: iphoneos-arm
-Description: Experimental opt-in playback metadata relay for YouTube Music.
+Description: Opt-in Discord Rich Presence for YouTube Music. Requires the separate Discord Social SDK runtime.
 Maintainer: MaxMusic Presence contributors
 Author: MaxMusic Presence contributors
 Section: Tweaks

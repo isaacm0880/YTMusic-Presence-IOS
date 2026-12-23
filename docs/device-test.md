@@ -1,11 +1,9 @@
-# First device and VPS test
+# 0.5.1 phone checks
 
-- Build tweak with Theos; inspect resulting deb and confirm the filter matches the actual bundle ID.
-- Start relay behind TLS, check health and smoke test with distinct tokens. The read key must never be entered in the phone.
-- Load into an authorized MaxMusic test build. Verify existing account items still work and opt-in button appears; verify no outbound metadata before enabling.
-- Enter an invalid endpoint and check rejection. Enter correct HTTPS origin and write key; start a song; check GET playback within 15–30s.
-- Switch track, pause/resume, seek, lock screen, background app, toggle offline mode, and play an offline track. Compare received metadata to device; confirm timing limitations. If artwork or elapsed data are unavailable, record rather than guess.
-- Disable; verify relay clears or expires within 75s of the last accepted heartbeat. Force-close, lose internet, or restart relay; verify no stale playback returned beyond TTL.
-- Verify Keychain availability after device lock/reboot, configuration not leaked in diagnostics, and no regressions in existing MaxMusic/Last.fm settings.
-- Record iOS version, MaxMusic/YouTube Music versions, device and sideload method, without logging keys or personal song data.
-- Discord presence must be absent at this stage; test publishing separately only after supported authorization is available.
+Follow [setup](SETUP.md) on a fresh guest and an existing installation.
+
+- Confirm the advanced section has no relay controls. Verify an old enabled relay preference cannot prevent Discord setup or cause playback requests.
+- Check that a fresh install shares nothing before consent. Check saved login and explicit stop across restarts.
+- Verify track changes, seeking, pausing, artwork quality, and Listen button visibility from a second account.
+- Test loss and recovery of connectivity, screen lock, token renewal and removal of the remembered login.
+- Record the guest, iOS and LiveContainer versions. Test MaxMusic separately from YTMusicUltimate.

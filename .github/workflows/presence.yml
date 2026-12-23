@@ -3,6 +3,7 @@ on:
   push:
     branches: [develop]
     paths:
+      - 'docs/SETUP.md'
       - 'tweak/Presence.m'
       - 'tweak/PlaybackClock.h'
       - 'tweak/Direct*'
@@ -40,11 +41,16 @@ jobs:
           xcrun otool -l dist/YTMusicPresence.dylib | grep -A 2 LC_RPATH | grep -F 'path /usr/lib/swift'
           xcrun otool -hv dist/YTMusicPresence.dylib
           xcrun vtool -show-build dist/YTMusicPresence.dylib
-          (cd dist && shasum -a 256 YTMusicPresence.dylib > SHA256SUMS.txt)
+          if strings dist/YTMusicPresence.dylib | grep -E 'MMP2Relay|/v1/playback|relay-write-key' > /dev/null; then exit 1; fi
+          cp docs/SETUP.md dist/SETUP.md
+          (cd dist && shasum -a 256 YTMusicPresence.dylib SETUP.md > SHA256SUMS.txt)
       - uses: actions/upload-artifact@v4
         with:
-          name: YTMusicPresence-0.5.0-runtime-iOS-arm64
-          path: dist/
+          name: YTMusicPresence-0.5.1-runtime-iOS-arm64
+          path: |
+            dist/YTMusicPresence.dylib
+            dist/SETUP.md
+            dist/SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 30
 

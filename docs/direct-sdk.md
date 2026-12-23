@@ -1,6 +1,12 @@
+# Direct Discord 0.5.1
+
+[Current setup and SDK download](SETUP.md) · [Device checks](device-test.md)
+
+The release build has no playback relay. Old relay preferences and write keys are unused. The sections below describe earlier builds and investigations.
+
 # Direct Discord on iOS · 0.5.0
 
-For existing 0.4.2 installations, replace only YTMusicPresence.dylib. Leave the SDK switch off. See the deferred loading instructions below for a fresh setup. Use **Share on Discord** to sign in or resume a saved login. Sharing stays off until requested. Previously saved preferences take priority over defaults. Advanced settings contains the application override, sign-out, diagnostics and optional storage-only relay.
+For existing 0.4.2 installations, replace only YTMusicPresence.dylib. Leave the SDK switch off. See the deferred loading instructions below for a fresh setup. Use **Share on Discord** to sign in or resume a saved login. Sharing stays off until requested. Previously saved preferences take priority over defaults. Advanced settings contains the application override, sign-out, diagnostics and the optional storage-only relay in 0.5.0.
 
 The public default application ID is 1584941315244957759. No developer credentials are bundled. A second account still needs to verify access to that application.
 
