@@ -66,6 +66,58 @@ static NSDictionary *Snapshot(void) {
 }
 
 // Call exclusively on the main queue; no overlapping requests or automatic redirects.
+static UIWindow *MMPWindow(void);
+
+// Read the same videoDetails thumbnail chain used by YTMusicUltimate.
+// Match the active video ID before considering an image. Private selectors
+// vary by guest version, so missing properties simply leave video fallback.
+static id MMPObjectProperty(id owner, NSString *key) {
+    if (![owner respondsToSelector:NSSelectorFromString(key)]) return nil;
+    return [owner valueForKey:key];
+}
+static NSString *MMPCoverCandidate(NSString *track, BOOL small) {
+    static __weak UIViewController *player;
+    static NSString *lastTrack, *candidate;
+    static BOOL lastSmall;
+    static double nextCheck;
+    double now=NSProcessInfo.processInfo.systemUptime;
+    if ([track isEqual:lastTrack] && small==lastSmall && (candidate || now<nextCheck)) return candidate;
+    nextCheck=now+4; lastTrack=[track copy]; lastSmall=small; candidate=nil;
+    @try {
+        if (![track isEqual:MMPObjectProperty(player,@"contentVideoID")]) {
+            player=nil;
+            UIViewController *root=MMPWindow().rootViewController;
+            if (!root) return nil;
+            NSMutableArray *queue=[NSMutableArray arrayWithObject:root];
+            for (NSUInteger i=0;i<queue.count && i<128;i++) {
+                UIViewController *vc=queue[i];
+                id current=vc;
+                if ([vc isKindOfClass:NSClassFromString(@"YTMWatchViewController")])
+                    current=MMPObjectProperty(vc,@"playerViewController");
+                if ([current isKindOfClass:NSClassFromString(@"YTPlayerViewController")] &&
+                    [track isEqual:MMPObjectProperty(current,@"contentVideoID")]) { player=current; break; }
+                [queue addObjectsFromArray:vc.childViewControllers];
+                if (vc.presentedViewController) [queue addObject:vc.presentedViewController];
+            }
+        }
+        id items=player;
+        for (NSString *key in @[@"playerResponse",@"playerData",@"videoDetails",@"thumbnail",@"thumbnailsArray"])
+            items=MMPObjectProperty(items,key);
+        if (![items isKindOfClass:NSArray.class]) return nil;
+        for (id item in [items reverseObjectEnumerator]) {
+            NSString *raw=MMPObjectProperty(item,@"URL");
+            if (![raw isKindOfClass:NSString.class] || raw.length>1024) continue;
+            // Accept only public, query-free Google artwork URLs with a size suffix.
+            NSRange size=[raw rangeOfString:@"^https://lh3[.]googleusercontent[.]com/[A-Za-z0-9_./-]+=w[0-9]+-h[0-9]+(-[A-Za-z0-9_-]+)?$" options:NSRegularExpressionSearch];
+            if (size.location==NSNotFound || NSMaxRange(size)!=raw.length) continue;
+            NSRange dimensions=[raw rangeOfString:@"=w[0-9]+-h[0-9]+" options:NSRegularExpressionSearch];
+            candidate=[raw stringByReplacingCharactersInRange:dimensions withString:small?@"=w320-h320":@"=w640-h640"];
+            return candidate;
+        }
+    } @catch (NSException *exception) { (void)exception; }
+    return nil;
+}
+
 static void Tick(void) {
     if (UIApplication.sharedApplication.applicationState == UIApplicationStateBackground) {
         backgroundSamples++;
@@ -78,6 +130,10 @@ static void Tick(void) {
         NSMutableDictionary *direct=[Snapshot() mutableCopy];
         NSString *track=TextField(MPNowPlayingInfoCenter.defaultCenter.nowPlayingInfo[MPNowPlayingInfoPropertyExternalContentIdentifier]);
         if (track.length) direct[@"track"]=track; // Candidate YouTube video ID for artwork; validated by the direct adapter.
+        if (track.length==11 && [NSUserDefaults.standardUserDefaults boolForKey:@"MMP5Artwork"] && ![direct[@"state"] isEqual:@"stopped"]) {
+            NSString *cover=MMPCoverCandidate(track,[NSUserDefaults.standardUserDefaults boolForKey:@"MMP5Saver"]);
+            if (cover) direct[@"cover"]=cover;
+        }
         MMPDirectTick(direct);
     } else MMPDirectTick(nil);
 }
@@ -106,7 +162,7 @@ static NSString *MMPReport(NSDictionary *info) {
         return [[a description] compare:[b description]];
     }];
     NSString *base = [NSString stringWithFormat:
-        @"YTMusic Discord Presence 0.5.2\n"
+        @"YTMusic Discord Presence 0.5.3\n"
          "Mode: %@\n"
          "Sample: %@\n"
          "iOS: %@\n"
@@ -334,11 +390,11 @@ static void MMPStage(NSString *stage) {
         if (!MMPStages) MMPStages = [NSMutableArray new];
         if ([MMPStages containsObject:stage]) return;
         [MMPStages addObject:stage];
-        NSLog(@"[YTMusicPresence 0.5.2] %@", stage);
+        NSLog(@"[YTMusicPresence 0.5.3] %@", stage);
         NSURL *docs = [[NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask] firstObject];
         if (!docs) return;
         NSURL *path = [docs URLByAppendingPathComponent:@"YTMusicPresence-launch.txt"];
-        NSString *report = [NSString stringWithFormat:@"YTMusicPresence 0.5.2\n%@\n%@\n", NSDate.date, [MMPStages componentsJoinedByString:@"\n"]];
+        NSString *report = [NSString stringWithFormat:@"YTMusicPresence 0.5.3\n%@\n%@\n", NSDate.date, [MMPStages componentsJoinedByString:@"\n"]];
         [report writeToURL:path atomically:YES encoding:NSUTF8StringEncoding error:NULL];
     }
 }
@@ -526,7 +582,7 @@ static BOOL MMPInstallMenuHook(void) {
 
 static MMPDebugLauncher *launcher;
 __attribute__((constructor)) static void MMPStart(void) {
-    NSLog(@"[YTMusicPresence 0.5.2] Dylib constructor ran");
+    NSLog(@"[YTMusicPresence 0.5.3] Dylib constructor ran");
     dispatch_async(dispatch_get_main_queue(), ^{
         [NSUserDefaults.standardUserDefaults registerDefaults:@{HidePausedKey:@YES, @"MMP3DiscordApplicationID":@"1584941315244957759", @"MMP5Artwork":@YES, @"MMP5Saver":@YES}];
         launcher = [MMPDebugLauncher new];

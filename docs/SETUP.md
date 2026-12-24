@@ -1,4 +1,4 @@
-# YTMusic Presence 0.5.2 · iPhone setup
+# YTMusic Presence 0.5.3 · iPhone setup
 
 This download contains YTMusicPresence.dylib, this guide and SHA256SUMS.txt. Discord's SDK is a separate dependency. No server is required.
 
@@ -26,7 +26,7 @@ Replace only YTMusicPresence.dylib in your existing guest tweak folder. Keep you
 
 ## Controls and troubleshooting
 
-- Use lower-resolution artwork selects mqdefault (usually 320 × 180) when on and maxresdefault when off. Both can fall back to hqdefault. The line below the switch reports the selected image and its original response size. Cached means the URL was reused. The local cover preview and Discord card dimensions stay the same. The reported size excludes network overhead and failed attempts.
+- Square album artwork is preferred automatically. The resolution switch requests 320 × 320 when on and 640 × 640 when off. The tweak checks a query-free Google cover URL from the YouTube Music player when its video ID matches playback. If unavailable, a video thumbnail is used and can contain black bars. The artwork indicator reports the source and dimensions. No local bitmap is uploaded. Cached sizes refer to the original image response.
 
 - Sharing sends song metadata and timing to Discord. Artwork and the optional Listen button use public YouTube thumbnail checks. A link can reveal an unlisted video ID. Turn both off to skip thumbnail requests.
 - Turn off Share on Discord to stop updates and request a clear. Advanced settings and diagnostics → Discord account and application → Disconnect / forget login removes the saved local Discord login.

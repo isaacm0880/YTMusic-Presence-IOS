@@ -480,7 +480,8 @@ static double NumberOrNaN(id value) { return [value isKindOfClass:NSNumber.class
 // before sending it to Discord; no local image is uploaded.
 static NSString *artID, *artURL;
 static double artRetry;
-static BOOL smallArt, fallbackArt;
+static BOOL smallArt, fallbackArt, triedCover;
+static NSString *coverCandidate;
 static NSCache<NSString *,NSDictionary *> *thumbnailCache;
 NSString *MMPDirectArtworkSummary(void) {
     if (![NSUserDefaults.standardUserDefaults boolForKey:@"MMP5Artwork"]) return @"Artwork off";
@@ -489,15 +490,16 @@ NSString *MMPDirectArtworkSummary(void) {
 }
 static NSURLSessionDataTask *artTask;
 static NSUInteger artGeneration;
-static NSString *ArtworkForTrack(id track) {
+static NSString *ArtworkForTrack(id track, NSString *cover) {
     if (![track isKindOfClass:NSString.class] || [track length]!=11 ||
         [track rangeOfCharacterFromSet:[[NSCharacterSet characterSetWithCharactersInString:@"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-"] invertedSet]].location!=NSNotFound) {
         ++artGeneration; [artTask cancel]; artTask=nil; artID=nil; artURL=nil; artStatus=@"No valid candidate video ID"; return nil;
     }
     BOOL small=![NSUserDefaults.standardUserDefaults boolForKey:@"MMP5Artwork"] || [NSUserDefaults.standardUserDefaults boolForKey:@"MMP5Saver"];
-    NSString *cacheKey=[NSString stringWithFormat:@"%d-%@",(int)small,track];
+    NSString *cacheKey=[NSString stringWithFormat:@"%d-%@-%@",(int)small,track,cover?:@""];
     if (!thumbnailCache) { thumbnailCache=[NSCache new]; thumbnailCache.countLimit=64; }
-    if (![artID isEqualToString:track] || small!=smallArt) {
+    if (![artID isEqualToString:track] || small!=smallArt || !((cover==coverCandidate) || [cover isEqual:coverCandidate])) {
+        coverCandidate=[cover copy]; triedCover=NO;
         smallArt=small; fallbackArt=NO;
         ++artGeneration; [artTask cancel]; artTask=nil; artID=[track copy]; NSDictionary *cached=[thumbnailCache objectForKey:cacheKey];
         artURL=cached[@"url"]; artRetry=0;
@@ -506,8 +508,9 @@ static NSString *ArtworkForTrack(id track) {
     if (artURL || artTask || NSProcessInfo.processInfo.systemUptime<artRetry) return artURL;
     artRetry=NSProcessInfo.processInfo.systemUptime+120;
     BOOL fallback=fallbackArt;
-    NSString *source=[NSString stringWithUTF8String:MMPThumbnailName(smallArt,fallback)];
-    NSString *candidate=[NSString stringWithFormat:@"https://i.ytimg.com/vi/%@/%@.jpg",artID,source];
+    BOOL square=coverCandidate.length && !triedCover;
+    NSString *source=square ? @"Square cover" : [NSString stringWithUTF8String:MMPThumbnailName(smallArt,fallback)];
+    NSString *candidate=square ? coverCandidate : [NSString stringWithFormat:@"https://i.ytimg.com/vi/%@/%@.jpg",artID,source];
     NSString *requestedID=artID; NSUInteger requestGeneration=++artGeneration;
     static NSURLSession *network;
     if (!network) {
@@ -524,12 +527,14 @@ static NSString *ArtworkForTrack(id track) {
             NSHTTPURLResponse *http=[response isKindOfClass:NSHTTPURLResponse.class]?(NSHTTPURLResponse *)response:nil;
             UIImage *image=(!error && http.statusCode==200 && [response.URL.absoluteString isEqual:candidate] &&
                 [response.MIMEType hasPrefix:@"image/"] && data.length<=1024*1024)?[UIImage imageWithData:data]:nil;
-            if (image && MMPThumbnailUsable(image.size.width,image.size.height)) {
+            if (image && MMPArtworkUsable(image.size.width,image.size.height,square)) {
                 artURL=candidate;
                 artStatus=[NSString stringWithFormat:@"%@ · %.0f × %.0f · %.1f KB%@",
                     source,image.size.width,image.size.height,(double)data.length/1000.0,
-                    fallback?@" · fallback":@""];
+                    square?@"":@" · video fallback"];
                 [thumbnailCache setObject:@{@"url":candidate,@"info":artStatus} forKey:cacheKey];
+            } else if (square) {
+                triedCover=YES; artRetry=0; artStatus=@"Square cover unavailable · checking video";
             } else if (!fallback) {
                 fallbackArt=YES; artRetry=0; artStatus=@"Trying standard thumbnail";
             } else {
@@ -560,7 +565,7 @@ void MMPDirectTick(NSDictionary *snapshot) {
     BOOL showArt=[NSUserDefaults.standardUserDefaults boolForKey:@"MMP5Artwork"];
     BOOL listen=[NSUserDefaults.standardUserDefaults boolForKey:@"MMP5Listen"];
     if (!showArt && !listen && artID) ResetArtwork();
-    NSString *verified=(showArt || listen)?ArtworkForTrack(snapshot[@"track"]):nil;
+    NSString *verified=(showArt || listen)?ArtworkForTrack(snapshot[@"track"],showArt?snapshot[@"cover"]:nil):nil;
     NSString *art=showArt?verified:nil;
     NSString *link=(listen && verified.length)?[@"https://music.youtube.com/watch?v=" stringByAppendingString:artID]:nil;
     NSString *signature=[NSString stringWithFormat:@"%@\n%@\n%@\n%@\n%@",state,title,description,snapshot[@"track"]?:@"",art?:@""];

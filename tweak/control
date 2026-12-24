@@ -1,6 +1,6 @@
 Package: uk.sac.maxmusicpresence
 Name: MaxMusic Presence
-Version: 0.5.2
+Version: 0.5.3
 Architecture: iphoneos-arm
 Description: Opt-in Discord Rich Presence for YouTube Music. Requires the separate Discord Social SDK runtime.
 Maintainer: MaxMusic Presence contributors
