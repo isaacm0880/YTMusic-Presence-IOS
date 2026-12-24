@@ -11,6 +11,7 @@ void MMPDirectAutoStart(void);
 void MMPDirectAuthorize(void);
 void MMPDirectPublishTest(void);
 BOOL MMPDirectRequested(void);
+NSString *MMPDirectArtworkSummary(void);
 NSString *MMPDirectSummary(void);
 BOOL MMPDirectLiveEnabled(void);
 void MMPDirectEnableLive(void);

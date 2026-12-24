@@ -4,7 +4,7 @@ An opt-in iOS tweak that shows your current YouTube Music track, artist, artwork
 
 **[Install on iPhone and obtain the required Discord SDK](docs/SETUP.md)** · [Development builds](https://github.com/isaacm0880/MaxMusic-Discord-Presence/actions/workflows/presence.yml)
 
-The 0.5.1 download includes the arm64 presence dylib, installation instructions and checksums. Obtain the official Discord Social SDK **1.11.25943** separately. Keep the SDK switch off in LiveContainer and the presence tweak on. Each user signs in with their own Discord account. Sharing is off until enabled and resumes after restart if Keychain access succeeds.
+The 0.5.2 download includes the arm64 presence dylib, installation instructions and checksums. Obtain the official Discord Social SDK **1.11.25943** separately. Keep the SDK switch off in LiveContainer and the presence tweak on. Each user signs in with their own Discord account. Sharing is off until enabled and resumes after restart if Keychain access succeeds.
 
 ## Compatibility
 

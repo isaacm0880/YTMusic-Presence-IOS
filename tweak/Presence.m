@@ -106,7 +106,7 @@ static NSString *MMPReport(NSDictionary *info) {
         return [[a description] compare:[b description]];
     }];
     NSString *base = [NSString stringWithFormat:
-        @"YTMusic Discord Presence 0.5.1\n"
+        @"YTMusic Discord Presence 0.5.2\n"
          "Mode: %@\n"
          "Sample: %@\n"
          "iOS: %@\n"
@@ -146,7 +146,7 @@ static NSString *MMTime(NSNumber *v) {
 @property(nonatomic,strong) UILabel *titleLabel;
 @property(nonatomic,strong) UILabel *artistLabel;
 @property(nonatomic,strong) UILabel *progressLabel;
-@property(nonatomic,strong) UILabel *statusLabel;
+@property(nonatomic,strong) UILabel *statusLabel, *artworkInfo;
 @property(nonatomic,strong) UIImageView *art;
 @property(nonatomic,strong) UIProgressView *progress;
 @property(nonatomic,strong) UISwitch *pauseSwitch;
@@ -180,6 +180,7 @@ static NSString *MMTime(NSNumber *v) {
     track.axis = UILayoutConstraintAxisHorizontal; track.alignment = UIStackViewAlignmentCenter; track.spacing = 12;
     self.progress = [UIProgressView new]; self.progress.progressTintColor = UIColor.systemGreenColor;
     self.progressLabel = [self label:@"" size:13 bold:NO];
+    self.artworkInfo=[self label:@"" size:13 bold:NO]; self.artworkInfo.numberOfLines=0;
     self.statusLabel = [self label:@"Local preview" size:13 bold:NO];
     self.pauseSwitch = [UISwitch new]; [self.pauseSwitch addTarget:self action:@selector(pauseChanged) forControlEvents:UIControlEventValueChanged];
     self.sharing=[UISwitch new];
@@ -209,7 +210,7 @@ static NSString *MMTime(NSNumber *v) {
         [self switchRow:@"Share on Discord" toggle:self.sharing],self.statusLabel,privacy,
         [self switchRow:@"Hide when paused" toggle:self.pauseSwitch],
         [self switchRow:@"Show artwork" toggle:self.artworkToggle],
-        [self switchRow:@"Use smaller thumbnails" toggle:self.saver],
+        [self switchRow:@"Use lower-resolution artwork" toggle:self.saver],self.artworkInfo,
         [self switchRow:@"Listen on YouTube Music button" toggle:self.listen],
         more,self.advanced]];
     header.axis=UILayoutConstraintAxisVertical; header.spacing=14; header.translatesAutoresizingMaskIntoConstraints=NO;
@@ -253,6 +254,7 @@ static NSString *MMTime(NSNumber *v) {
     self.artworkToggle.on=[prefs boolForKey:@"MMP5Artwork"]; self.listen.on=[prefs boolForKey:@"MMP5Listen"];
     self.saver.on=[prefs boolForKey:@"MMP5Saver"]; self.saver.enabled=self.artworkToggle.on;
     self.statusLabel.text=MMPDirectSummary();
+    self.artworkInfo.text=MMPDirectArtworkSummary();
     self.statusLabel.numberOfLines=0;
     if (self.advanced.hidden) return;
     CGPoint offset = self.report.contentOffset; self.report.text = MMPReport(info); [self.report setContentOffset:offset animated:NO];
@@ -332,11 +334,11 @@ static void MMPStage(NSString *stage) {
         if (!MMPStages) MMPStages = [NSMutableArray new];
         if ([MMPStages containsObject:stage]) return;
         [MMPStages addObject:stage];
-        NSLog(@"[YTMusicPresence 0.5.1] %@", stage);
+        NSLog(@"[YTMusicPresence 0.5.2] %@", stage);
         NSURL *docs = [[NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask] firstObject];
         if (!docs) return;
         NSURL *path = [docs URLByAppendingPathComponent:@"YTMusicPresence-launch.txt"];
-        NSString *report = [NSString stringWithFormat:@"YTMusicPresence 0.5.1\n%@\n%@\n", NSDate.date, [MMPStages componentsJoinedByString:@"\n"]];
+        NSString *report = [NSString stringWithFormat:@"YTMusicPresence 0.5.2\n%@\n%@\n", NSDate.date, [MMPStages componentsJoinedByString:@"\n"]];
         [report writeToURL:path atomically:YES encoding:NSUTF8StringEncoding error:NULL];
     }
 }
@@ -524,7 +526,7 @@ static BOOL MMPInstallMenuHook(void) {
 
 static MMPDebugLauncher *launcher;
 __attribute__((constructor)) static void MMPStart(void) {
-    NSLog(@"[YTMusicPresence 0.5.1] Dylib constructor ran");
+    NSLog(@"[YTMusicPresence 0.5.2] Dylib constructor ran");
     dispatch_async(dispatch_get_main_queue(), ^{
         [NSUserDefaults.standardUserDefaults registerDefaults:@{HidePausedKey:@YES, @"MMP3DiscordApplicationID":@"1584941315244957759", @"MMP5Artwork":@YES, @"MMP5Saver":@YES}];
         launcher = [MMPDebugLauncher new];

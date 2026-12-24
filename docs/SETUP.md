@@ -1,8 +1,8 @@
-# YTMusic Presence 0.5.1 · iPhone setup
+# YTMusic Presence 0.5.2 · iPhone setup
 
 This download contains YTMusicPresence.dylib, this guide and SHA256SUMS.txt. Discord's SDK is a separate dependency. No server is required.
 
-## Already using 0.4.2 or 0.5.0?
+## Already using 0.4.2 or 0.5.x?
 
 Replace only YTMusicPresence.dylib in your existing guest tweak folder. Keep your working Discord SDK 1.11.25943 and its switch off. Close the guest completely and reopen it. Saved Discord login and sharing preferences are reused when accessible. Old relay settings are ignored.
 
@@ -25,6 +25,8 @@ Replace only YTMusicPresence.dylib in your existing guest tweak folder. Keep you
 5. Play a song and check Discord. The built-in application ID is 1584941315244957759. Leave it unchanged for normal use. Never enter passwords, client secrets or tokens into the tweak.
 
 ## Controls and troubleshooting
+
+- Use lower-resolution artwork selects mqdefault (usually 320 × 180) when on and maxresdefault when off. Both can fall back to hqdefault. The line below the switch reports the selected image and its original response size. Cached means the URL was reused. The local cover preview and Discord card dimensions stay the same. The reported size excludes network overhead and failed attempts.
 
 - Sharing sends song metadata and timing to Discord. Artwork and the optional Listen button use public YouTube thumbnail checks. A link can reveal an unlisted video ID. Turn both off to skip thumbnail requests.
 - Turn off Share on Discord to stop updates and request a clear. Advanced settings and diagnostics → Discord account and application → Disconnect / forget login removes the saved local Discord login.

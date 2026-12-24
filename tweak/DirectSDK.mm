@@ -1,3 +1,4 @@
+#import "DirectArtwork.h"
 #import "DirectSDK.h"
 #import "DirectID.h"
 #import "DirectABI.h"
@@ -480,7 +481,12 @@ static double NumberOrNaN(id value) { return [value isKindOfClass:NSNumber.class
 static NSString *artID, *artURL;
 static double artRetry;
 static BOOL smallArt, fallbackArt;
-static NSCache<NSString *,NSString *> *thumbnailCache;
+static NSCache<NSString *,NSDictionary *> *thumbnailCache;
+NSString *MMPDirectArtworkSummary(void) {
+    if (![NSUserDefaults.standardUserDefaults boolForKey:@"MMP5Artwork"]) return @"Artwork off";
+    if (!liveEnabled || !ready) return @"Resolution affects data use. Discord controls display size.";
+    return artStatus;
+}
 static NSURLSessionDataTask *artTask;
 static NSUInteger artGeneration;
 static NSString *ArtworkForTrack(id track) {
@@ -493,13 +499,15 @@ static NSString *ArtworkForTrack(id track) {
     if (!thumbnailCache) { thumbnailCache=[NSCache new]; thumbnailCache.countLimit=64; }
     if (![artID isEqualToString:track] || small!=smallArt) {
         smallArt=small; fallbackArt=NO;
-        ++artGeneration; [artTask cancel]; artTask=nil; artID=[track copy]; artURL=[thumbnailCache objectForKey:cacheKey]; artRetry=0;
-        if (artURL) artStatus=@"Cached thumbnail URL";
+        ++artGeneration; [artTask cancel]; artTask=nil; artID=[track copy]; NSDictionary *cached=[thumbnailCache objectForKey:cacheKey];
+        artURL=cached[@"url"]; artRetry=0;
+        if (artURL) artStatus=[cached[@"info"] stringByAppendingString:@" · cached"];
     }
     if (artURL || artTask || NSProcessInfo.processInfo.systemUptime<artRetry) return artURL;
     artRetry=NSProcessInfo.processInfo.systemUptime+120;
-    BOOL large=!smallArt && !fallbackArt;
-    NSString *candidate=[NSString stringWithFormat:@"https://i.ytimg.com/vi/%@/%@.jpg",artID,large?@"maxresdefault":@"hqdefault"];
+    BOOL fallback=fallbackArt;
+    NSString *source=[NSString stringWithUTF8String:MMPThumbnailName(smallArt,fallback)];
+    NSString *candidate=[NSString stringWithFormat:@"https://i.ytimg.com/vi/%@/%@.jpg",artID,source];
     NSString *requestedID=artID; NSUInteger requestGeneration=++artGeneration;
     static NSURLSession *network;
     if (!network) {
@@ -508,7 +516,7 @@ static NSString *ArtworkForTrack(id track) {
         c.timeoutIntervalForRequest=10; c.timeoutIntervalForResource=15;
         network=[NSURLSession sessionWithConfiguration:c];
     }
-    artStatus=@"Checking public YouTube thumbnail";
+    artStatus=[NSString stringWithFormat:@"Checking %@…",source];
     artTask=[network dataTaskWithURL:[NSURL URLWithString:candidate] completionHandler:^(NSData *data,NSURLResponse *response,NSError *error) {
         dispatch_async(dispatch_get_main_queue(), ^{
             if (requestGeneration!=artGeneration || ![artID isEqual:requestedID] || !liveEnabled) return;
@@ -516,9 +524,17 @@ static NSString *ArtworkForTrack(id track) {
             NSHTTPURLResponse *http=[response isKindOfClass:NSHTTPURLResponse.class]?(NSHTTPURLResponse *)response:nil;
             UIImage *image=(!error && http.statusCode==200 && [response.URL.absoluteString isEqual:candidate] &&
                 [response.MIMEType hasPrefix:@"image/"] && data.length<=1024*1024)?[UIImage imageWithData:data]:nil;
-            if (image && image.size.width>=240 && image.size.height>=180) { artURL=candidate; [thumbnailCache setObject:candidate forKey:cacheKey]; artStatus=@"Public thumbnail verified; Discord display unverified"; }
-            else if (large) { fallbackArt=YES; artRetry=0; artStatus=@"Trying standard thumbnail"; }
-            else artStatus=@"No usable public thumbnail";
+            if (image && MMPThumbnailUsable(image.size.width,image.size.height)) {
+                artURL=candidate;
+                artStatus=[NSString stringWithFormat:@"%@ · %.0f × %.0f · %.1f KB%@",
+                    source,image.size.width,image.size.height,(double)data.length/1000.0,
+                    fallback?@" · fallback":@""];
+                [thumbnailCache setObject:@{@"url":candidate,@"info":artStatus} forKey:cacheKey];
+            } else if (!fallback) {
+                fallbackArt=YES; artRetry=0; artStatus=@"Trying standard thumbnail";
+            } else {
+                fallbackArt=NO; artStatus=@"No usable public thumbnail";
+            }
         });
     }];
     [artTask resume];
