@@ -47,6 +47,23 @@ jobs:
           if strings dist/YTMusicPresence.dylib | grep -E 'MMP2Relay|/v1/playback|relay-write-key' > /dev/null; then exit 1; fi
           cp docs/SETUP.md dist/SETUP.md
           (cd dist && shasum -a 256 YTMusicPresence.dylib SETUP.md > SHA256SUMS.txt)
+      - name: Assemble and verify beta ZIP
+        run: |
+          set -euo pipefail
+          archive=YTMusicPresence-0.5.3-iOS-arm64.zip
+          cd dist
+          shasum -a 256 -c SHA256SUMS.txt
+          zip -X "../$archive" YTMusicPresence.dylib SETUP.md SHA256SUMS.txt
+          cd ..
+          unzip -t "$archive"
+          diff -u <(printf '%s\n' YTMusicPresence.dylib SETUP.md SHA256SUMS.txt) <(unzip -Z1 "$archive")
+          shasum -a 256 "$archive"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: beta-release-zip
+          path: YTMusicPresence-0.5.3-iOS-arm64.zip
+          if-no-files-found: error
+          retention-days: 30
       - uses: actions/upload-artifact@v4
         with:
           name: YTMusicPresence-0.5.3-runtime-iOS-arm64

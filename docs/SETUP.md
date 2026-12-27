@@ -1,18 +1,18 @@
 # YTMusic Presence 0.5.3 · iPhone setup
 
-This download contains YTMusicPresence.dylib, this guide and SHA256SUMS.txt. Discord's SDK is a separate dependency. No server is required.
+This download contains YTMusicPresence.dylib, this guide and SHA256SUMS.txt. **Discord Social SDK 1.11.25943 is required and excluded from this download.** We haven't received permission to redistribute it. Obtain your own copy from Discord using the steps below. No server is required.
 
-## Already using 0.4.2 or 0.5.x?
+## Updating from 0.4.2 or 0.5.x
 
-Replace only YTMusicPresence.dylib in your existing guest tweak folder. Keep your working Discord SDK 1.11.25943 and its switch off. Close the guest completely and reopen it. Saved Discord login and sharing preferences are reused when accessible. Old relay settings are ignored.
+Replace only `YTMusicPresence.dylib` in your existing guest tweak folder. Keep your working Discord SDK 1.11.25943 and its switch off. Close the guest completely and reopen it. Saved Discord login and sharing preferences are reused when accessible. Old relay settings are ignored.
 
 ## Get the official runtime
 
-1. Sign in at https://discord.com/developers/applications on Wi-Fi. Open a developer application you manage. If you have none, follow Discord's team and application setup in its [C++ guide](https://docs.discord.com/developers/discord-social-sdk/getting-started/using-c%2B%2B). Portal access to SDK downloads is separate from authorizing your listening activity.
-2. In the application's sidebar open **Discord Social SDK → Getting Started** and find SDK downloads. Select **1.11.25943**. Choose the native C++ archive **DiscordSocialSdk-1.11.25943.zip**. Skip the Unity, Unreal and sample packages. This build checks the exact version. If it isn't available, don't substitute a different version.
+1. Sign in to the [Discord Developer Portal](https://discord.com/developers/applications) on Wi-Fi. Open a developer application you manage. If you have none, follow Discord's team and application setup in its [C++ guide](https://docs.discord.com/developers/discord-social-sdk/getting-started/using-c%2B%2B). Portal access to SDK downloads is separate from authorizing your listening activity.
+2. In the application's sidebar open **Discord Social SDK → Getting Started** and find SDK downloads. Select **1.11.25943**. Choose the native C++ archive **DiscordSocialSdk-1.11.25943.zip**. Skip the Unity, Unreal and sample packages. This build checks the exact version. If you cannot access this exact SDK version, this build cannot connect to Discord.
 3. In Files, tap the ZIP to extract it. Find the **Release** copy of **discord_partner_sdk.xcframework** for iOS. If it is another ZIP, extract it too. Inside, follow this exact device path.
 
-    ios-arm64/discord_partner_sdk.framework/discord_partner_sdk
+   `discord_partner_sdk.xcframework/ios-arm64/discord_partner_sdk.framework/discord_partner_sdk`
 
 4. Copy the extensionless file at the end of that path (about 7 MB) into a separate folder and rename the copy **discord_partner_sdk.dylib**. Avoid the simulator folder, headers, Info.plist and the framework directory itself. If Files won't open a bundle, use an archive manager that lets you browse its contents.
 
