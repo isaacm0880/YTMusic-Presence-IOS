@@ -1,0 +1,42 @@
+name: Prepare 0.5.3 beta draft
+on:
+  push:
+    branches: [release/prepare-0.5.3-beta]
+    paths: [.github/workflows/prepare-beta.yml]
+permissions:
+  actions: read
+  contents: write
+concurrency: prepare-053-beta
+jobs:
+  draft:
+    if: github.repository == 'isaacm0880/YTMusic-Presence-IOS'
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TARGET: 5f407bb7fb6a1e344434e2b609c5adb984613fa0
+      TAG: v0.5.3-beta
+      FILE: YTMusicPresence-0.5.3-iOS-arm64.zip
+      HASH: 661996ee2cb790f465263f555c09e74eb31b5a0f5f73c84753d5a7b64914ace1
+    steps:
+      - name: Verify the tested package and release target
+        run: |
+          set -euo pipefail
+          test "$(gh api repos/$GH_REPO/commits/main --jq .sha)" = "$TARGET"
+          gh run download 52100850272 -n beta-release-zip
+          echo "$HASH  $FILE" | sha256sum -c -
+          diff -u <(printf '%s\n' YTMusicPresence.dylib SETUP.md SHA256SUMS.txt) <(unzip -Z1 "$FILE")
+          unzip -q "$FILE"
+          sha256sum -c SHA256SUMS.txt
+          gh api "repos/$GH_REPO/contents/docs/RELEASE-0.5.3.md?ref=$TARGET" --jq .content | base64 -d > notes.md
+          test -s notes.md
+          printf '\n[Installation guide](https://github.com/%s/blob/%s/docs/SETUP.md)\n\nZIP SHA-256 `%s`\n' "$GH_REPO" "$TARGET" "$HASH" >> notes.md
+      - name: Create an unpublished prerelease and verify asset
+        run: |
+          set -euo pipefail
+          gh release create "$TAG" "$FILE" --draft --prerelease --target "$TARGET" --title "YTMusic Discord Presence 0.5.3 Beta" --notes-file notes.md
+          gh release view "$TAG" --json isDraft,isPrerelease,targetCommitish,assets,url > result.json
+          jq -e '.isDraft and .isPrerelease and .targetCommitish == env.TARGET and (.assets | length == 1) and .assets[0].name == env.FILE and .assets[0].state == "uploaded"' result.json
+          jq -r .url result.json
+          gh release download "$TAG" -p "$FILE" -D verify
+          echo "$HASH  verify/$FILE" | sha256sum -c -
