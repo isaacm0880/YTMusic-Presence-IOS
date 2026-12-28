@@ -2,6 +2,10 @@
 
 Show your current YouTube Music track, artist, artwork and progress on your Discord profile from an iPhone. The tweak connects directly to Discord. No desktop client or VPS is required.
 
+![A friend's view of the Discord activity for Shape Shifting by Skepta, with artwork, progress and the Listen on YouTube Music button](docs/images/otherview.webp)
+
+When you enable **Listen on YouTube Music**, other people can see the button on your Discord profile. Discord hides it when you view your own profile.
+
 **0.5.3 beta · iOS arm64 · LiveContainer**  
 Download `YTMusicPresence-0.5.3-iOS-arm64.zip` from the release assets. Extract the ZIP in Files. GitHub's automatic source archives do not contain the compiled tweak.
 
@@ -28,6 +32,13 @@ Replace only `YTMusicPresence.dylib` in your existing guest tweak folder. Keep y
 3. Leave **YTMusicPresence.dylib ON** and turn **discord_partner_sdk.dylib OFF**. Keep the SDK file installed. This prevents premature injection. The presence tweak loads it after the Swift runtime is ready.
 4. Fully close and reopen the guest. Tap your YouTube Music profile picture → **Discord Presence** (or the fallback **Presence** button). Turn on **Share on Discord** and authorize your own Discord account. If YTMusicUltimate shows “Workaround activated”, dismiss it, wait for the failed login to finish and retry once.
 5. Play a song and check Discord. The built-in application ID is 1584941315244957759. Leave it unchanged for normal use. Never enter passwords, client secrets or tokens into the tweak.
+
+<details>
+<summary>View Music Presence settings on iPhone</summary>
+
+<img src="docs/images/iosview.webp" width="320" alt="Music Presence on iPhone with sharing, hide when paused, artwork, smaller thumbnails and the YouTube Music button enabled">
+
+</details>
 
 ## Controls and troubleshooting
 
