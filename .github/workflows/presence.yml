@@ -1,0 +1,77 @@
+name: iOS Presence 0.5
+on:
+  push:
+    branches: [develop]
+    paths:
+      - 'docs/SETUP.md'
+      - 'tweak/Presence.m'
+      - 'tweak/PlaybackClock.h'
+      - 'tweak/Direct*'
+      - 'tests/test_direct_id.c'
+      - 'tests/test_direct_artwork.c'
+      - 'tests/test_direct_presence.c'
+      - 'scripts/build-presence.sh'
+      - 'tests/test_playback_clock.c'
+      - '.github/workflows/presence.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test playback clock
+        run: |
+          cc -std=c11 -Wall -Wextra -Werror tests/test_playback_clock.c -lm -o /tmp/test-clock
+          /tmp/test-clock
+          cc -std=c11 -Wall -Wextra -Werror tests/test_direct_id.c -o /tmp/test-direct-id
+          /tmp/test-direct-id
+          cc -std=c11 -Wall -Wextra -Werror tests/test_direct_presence.c -lm -o /tmp/test-direct-presence
+          /tmp/test-direct-presence
+          cc -std=c11 -Wall -Wextra -Werror tests/test_direct_artwork.c -o /tmp/test-art
+          /tmp/test-art
+      - name: Compile arm64 iOS dylib
+        run: |
+          set -euxo pipefail
+          mkdir -p dist
+          bash scripts/build-presence.sh dist
+          codesign --force --sign - dist/YTMusicPresence.dylib
+          codesign --verify dist/YTMusicPresence.dylib
+          xcrun lipo dist/YTMusicPresence.dylib -verify_arch arm64
+          xcrun otool -L dist/YTMusicPresence.dylib
+          if xcrun otool -L dist/YTMusicPresence.dylib | grep -q discord_partner_sdk; then exit 1; fi
+          xcrun otool -l dist/YTMusicPresence.dylib | grep -A 2 LC_RPATH | grep -F 'path /usr/lib/swift'
+          xcrun otool -hv dist/YTMusicPresence.dylib
+          xcrun vtool -show-build dist/YTMusicPresence.dylib
+          if strings dist/YTMusicPresence.dylib | grep -E 'MMP2Relay|/v1/playback|relay-write-key' > /dev/null; then exit 1; fi
+          cp docs/SETUP.md dist/SETUP.md
+          (cd dist && shasum -a 256 YTMusicPresence.dylib SETUP.md > SHA256SUMS.txt)
+      - name: Assemble and verify beta ZIP
+        run: |
+          set -euo pipefail
+          archive=YTMusicPresence-0.5.3-iOS-arm64.zip
+          cd dist
+          shasum -a 256 -c SHA256SUMS.txt
+          zip -X "../$archive" YTMusicPresence.dylib SETUP.md SHA256SUMS.txt
+          cd ..
+          unzip -t "$archive"
+          diff -u <(printf '%s\n' YTMusicPresence.dylib SETUP.md SHA256SUMS.txt) <(unzip -Z1 "$archive")
+          shasum -a 256 "$archive"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: beta-release-zip
+          path: YTMusicPresence-0.5.3-iOS-arm64.zip
+          if-no-files-found: error
+          retention-days: 30
+      - uses: actions/upload-artifact@v4
+        with:
+          name: YTMusicPresence-0.5.3-runtime-iOS-arm64
+          path: |
+            dist/YTMusicPresence.dylib
+            dist/SETUP.md
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 30
+
+
